@@ -71,6 +71,19 @@ impl Default for Config {
     }
 }
 
+/// Marge maximale plausible (8K logique). Au-delà, le widget serait hors écran.
+const MAX_MARGIN: i32 = 7680;
+
+/// Ramène une marge aberrante (hors écran) à la valeur par défaut, et les
+/// valeurs négatives à 0. Évite qu'un widget perdu hors écran le reste.
+pub fn sane_margin(m: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let (t, r, b, l) = m;
+    if [t, r, b, l].iter().any(|v| *v > MAX_MARGIN) {
+        return Config::default().margin;
+    }
+    (t.max(0), r.max(0), b.max(0), l.max(0))
+}
+
 impl Config {
     /// Dossier de config selon la plateforme.
     fn dir() -> std::path::PathBuf {
@@ -102,10 +115,14 @@ impl Config {
     pub fn load_or_create() -> Config {
         let path = Self::path();
         match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-                eprintln!("config illisible ({e}), défauts utilisés");
-                Config::default()
-            }),
+            Ok(text) => {
+                let mut cfg: Config = toml::from_str(&text).unwrap_or_else(|e| {
+                    eprintln!("config illisible ({e}), défauts utilisés");
+                    Config::default()
+                });
+                cfg.margin = sane_margin(cfg.margin);
+                cfg
+            }
             Err(_) => {
                 let cfg = Config::default();
                 let _ = cfg.save();
@@ -150,5 +167,22 @@ impl Config {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| self.zabbix_token.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sane_margin_resets_offscreen() {
+        // Cas réel : marge haute partie à 37489 après un glisser divergent.
+        assert_eq!(sane_margin((37489, 0, 0, 0)), Config::default().margin);
+    }
+
+    #[test]
+    fn sane_margin_keeps_plausible_and_clamps_negative() {
+        assert_eq!(sane_margin((300, 900, 0, 0)), (300, 900, 0, 0));
+        assert_eq!(sane_margin((-5, 40, 0, -1)), (0, 40, 0, 0));
     }
 }

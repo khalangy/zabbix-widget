@@ -114,15 +114,28 @@ fn resize_cmd(_state: &State, size: (u32, u32)) -> Command<Message> {
     Command::done(Message::Resize(size))
 }
 
-/// Deplacement en cours (Linux) : la surface est ancree en haut a droite, on
-/// decale donc ses marges haut/droite du deplacement du curseur. Le point de
-/// saisie reste fixe : une fois la surface deplacee, le curseur y revient.
+/// Deplacement en cours (Linux) : la surface ne bouge PAS pendant le glisser.
+/// La deplacer en direct cree une course avec le compositeur (les evenements
+/// pointeur arrivent avant que la nouvelle marge soit appliquee, le decalage
+/// s'additionne et diverge). Surface immobile = coordonnees coherentes.
 #[cfg(target_os = "linux")]
-fn drag_cmd(state: &mut State, dx: f32, dy: f32) -> Command<Message> {
-    let (top, right, bottom, left) = state.config.margin;
+fn drag_move(_state: &mut State) -> Command<Message> {
+    Command::none()
+}
+
+/// Depot (Linux) : deplacement total calcule une seule fois au relachement.
+/// Surface ancree en haut a droite : on decale les marges haut et droite.
+#[cfg(target_os = "linux")]
+fn drag_drop(state: &mut State, d: Drag) -> Command<Message> {
+    let dx = state.cursor.0 - d.grab.0;
+    let dy = state.cursor.1 - d.grab.1;
+    let (top, right, bottom, left) = d.origin_margin;
     let top = (top + dy.round() as i32).max(0);
     let right = (right - dx.round() as i32).max(0);
-    state.config.margin = (top, right, bottom, left);
+    state.config.margin = config::sane_margin((top, right, bottom, left));
+    if let Err(e) = state.config.save() {
+        state.error = Some(format!("sauvegarde config : {e}"));
+    }
     Command::done(Message::SetMargin(state.config.margin))
 }
 
@@ -176,13 +189,19 @@ fn subscription(_: &State) -> Subscription<Message> {
 /// Deplacement (hors Linux) : on passe la main au deplacement natif de la
 /// fenetre ; la nouvelle position arrive ensuite via `WindowMoved`.
 #[cfg(not(target_os = "linux"))]
-fn drag_cmd(state: &mut State, _dx: f32, _dy: f32) -> Command<Message> {
+fn drag_move(state: &mut State) -> Command<Message> {
     // Le systeme gere le relachement : on ne le recevra pas.
     state.drag = None;
     match state.window_id {
         Some(id) => iced::window::drag(id),
         None => Command::none(),
     }
+}
+
+/// Depot (hors Linux) : rien a faire, la position arrive via `WindowMoved`.
+#[cfg(not(target_os = "linux"))]
+fn drag_drop(_state: &mut State, _d: Drag) -> Command<Message> {
+    Command::none()
 }
 
 /// Redimensionne la fenetre classique via son identifiant.
@@ -233,6 +252,9 @@ struct Drag {
     moved: bool,
     /// Saisie sur la pastille repliee (un simple clic la deplie).
     from_pill: bool,
+    /// Marge au moment de la saisie (Linux) : base du calcul au depot.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    origin_margin: (i32, i32, i32, i32),
 }
 
 /// Evenements pointeur utiles au glisser-deposer (et position de fenetre).
@@ -495,6 +517,7 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
                 grab: state.cursor,
                 moved: false,
                 from_pill,
+                origin_margin: state.config.margin,
             });
             Command::none()
         }
@@ -503,24 +526,23 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
             let Some(drag) = state.drag.as_mut() else {
                 return Command::none();
             };
-            let dx = pos.0 - drag.grab.0;
-            let dy = pos.1 - drag.grab.1;
-            if !drag.moved && dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
+            if drag.moved {
                 return Command::none();
             }
+            let dx = pos.0 - drag.grab.0;
+            let dy = pos.1 - drag.grab.1;
+            if dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
+                return Command::none();
+            }
+            // Seuil franchi : c'est un deplacement (declenche une seule fois).
             drag.moved = true;
-            drag_cmd(state, dx, dy)
+            drag_move(state)
         }
         Message::DragRelease => match state.drag.take() {
             // Simple clic sur la pastille : on deplie.
             Some(d) if !d.moved && d.from_pill => Command::done(Message::ToggleCollapsed),
-            // Fin de deplacement : on enregistre la nouvelle marge.
-            Some(d) if d.moved => {
-                if let Err(e) = state.config.save() {
-                    state.error = Some(format!("sauvegarde config : {e}"));
-                }
-                Command::none()
-            }
+            // Fin de deplacement : on depose.
+            Some(d) if d.moved => drag_drop(state, d),
             _ => Command::none(),
         },
         Message::WindowMoved((x, y)) => {
@@ -643,7 +665,9 @@ fn settings_view(state: &State) -> Element<'_, Message> {
 fn collapsed_view(state: &State) -> Element<'_, Message> {
     let count = state.problems.len();
     let dot_color = worst_color(state);
-    let label = if state.error.is_some() {
+    let label = if dragging(state) {
+        "⤧ relâcher pour déposer".to_string()
+    } else if state.error.is_some() {
         "Zabbix · erreur".to_string()
     } else {
         format!("● Zabbix · {count}")
@@ -665,9 +689,12 @@ fn collapsed_view(state: &State) -> Element<'_, Message> {
 /// Vue depliee : liste complete + boutons.
 fn expanded_view(state: &State) -> Element<'_, Message> {
     let count = state.problems.len();
-    let title = text(format!("Zabbix · {count} problème(s)"))
-        .size(16)
-        .color(mocha_text());
+    let title_text = if dragging(state) {
+        "⤧ relâcher pour déposer".to_string()
+    } else {
+        format!("Zabbix · {count} problème(s)")
+    };
+    let title = text(title_text).size(16).color(mocha_text());
 
     let copied = copied_recently(state);
     let copied_tag = if copied {
@@ -708,6 +735,11 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     }
 
     panel(scrollable(col))
+}
+
+/// Un deplacement est-il en cours (seuil franchi, bouton encore enfonce) ?
+fn dragging(state: &State) -> bool {
+    state.drag.is_some_and(|d| d.moved)
 }
 
 /// Une copie a-t-elle eu lieu dans les 2 dernieres secondes ?
