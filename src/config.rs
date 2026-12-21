@@ -214,7 +214,12 @@ impl Config {
     /// Sévérités à demander à l'API : valides (0 à 5), triées, sans doublon.
     /// Une liste vide retombe sur Haute + Désastre plutôt que de tout masquer.
     pub fn effective_severities(&self) -> Vec<u8> {
-        let mut v: Vec<u8> = self.severities.iter().copied().filter(|s| *s <= 5).collect();
+        let mut v: Vec<u8> = self
+            .severities
+            .iter()
+            .copied()
+            .filter(|s| *s <= 5)
+            .collect();
         v.sort_unstable();
         v.dedup();
         if v.is_empty() {

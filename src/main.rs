@@ -18,8 +18,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column,
-    Space,
+    button, checkbox, column, container, mouse_area, radio, row, scrollable, text, text_input,
+    Column, Space,
 };
 use iced::{Color, Element, Length, Subscription, Task as Command, Theme};
 
@@ -156,7 +156,10 @@ fn drag_live(state: &mut State, d: Drag, dx: f32, dy: f32) {
     m.0 = (d.origin_margin.0 as f32 + dy).round() as i32;
     let (w, h) = (state.surface_w, state.surface_h);
     if h > 0.0 {
-        m.0 = m.0.clamp(0, (h - state.config.collapsed_size.1 as f32).max(0.0) as i32);
+        m.0 = m.0.clamp(
+            0,
+            (h - state.config.collapsed_size.1 as f32).max(0.0) as i32,
+        );
     }
     if w > 0.0 {
         let max_side = (w - panel_width(state) as f32).max(0.0) as i32;
@@ -183,7 +186,12 @@ fn sync_input_region(state: &mut State) -> Command<Message> {
     let (top, h) = panel_rect(state);
     let x = panel_x(state);
     let w = panel_width(state);
-    let rect = (x.round() as i32, top.round() as i32, w as i32, h.round() as i32);
+    let rect = (
+        x.round() as i32,
+        top.round() as i32,
+        w as i32,
+        h.round() as i32,
+    );
     if state.last_region == Some(rect) {
         return Command::none();
     }
@@ -226,14 +234,10 @@ fn place<'a>(state: &State, content: Element<'a, Message>) -> Element<'a, Messag
     ];
     // iced_layershell n'emet pas `Resized` a la creation de la surface : le
     // capteur fournit la taille reelle (donc celle de l'ecran) des le 1er rendu.
-    iced::widget::sensor(
-        container(layout)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_show(|size| Message::SurfaceResized((size.width, size.height)))
-    .on_resize(|size| Message::SurfaceResized((size.width, size.height)))
-    .into()
+    iced::widget::sensor(container(layout).width(Length::Fill).height(Length::Fill))
+        .on_show(|size| Message::SurfaceResized((size.width, size.height)))
+        .on_resize(|size| Message::SurfaceResized((size.width, size.height)))
+        .into()
 }
 
 // ========================== Backend non-Linux ==========================
@@ -249,24 +253,20 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         None => window::Position::default(),
     };
 
-    iced::application(
-        move || initial_state(cfg.clone()),
-        update,
-        view,
-    )
-    .title(|_: &State| APP_TITLE.to_string())
-    .style(style)
-    .subscription(subscription)
-    .window(window::Settings {
-        size: iced::Size::new(w as f32, h as f32),
-        position,
-        decorations: false,
-        transparent: true,
-        resizable: false,
-        level: window::Level::AlwaysOnTop,
-        ..Default::default()
-    })
-    .run()?;
+    iced::application(move || initial_state(cfg.clone()), update, view)
+        .title(|_: &State| APP_TITLE.to_string())
+        .style(style)
+        .subscription(subscription)
+        .window(window::Settings {
+            size: iced::Size::new(w as f32, h as f32),
+            position,
+            decorations: false,
+            transparent: true,
+            resizable: false,
+            level: window::Level::AlwaysOnTop,
+            ..Default::default()
+        })
+        .run()?;
     Ok(())
 }
 
@@ -289,10 +289,21 @@ fn expand_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
         return resize;
     };
     let (x, y) = (x as f32, y as f32);
-    let (wc, hc) = (state.config.collapsed_size.0 as f32, state.config.collapsed_size.1 as f32);
+    let (wc, hc) = (
+        state.config.collapsed_size.0 as f32,
+        state.config.collapsed_size.1 as f32,
+    );
     let (we, he) = (size.0 as f32, size.1 as f32);
-    let mut nx = if x + wc / 2.0 > mw / 2.0 { x + wc - we } else { x };
-    let mut ny = if y + hc / 2.0 > mh / 2.0 { y + hc - he } else { y };
+    let mut nx = if x + wc / 2.0 > mw / 2.0 {
+        x + wc - we
+    } else {
+        x
+    };
+    let mut ny = if y + hc / 2.0 > mh / 2.0 {
+        y + hc - he
+    } else {
+        y
+    };
     nx = nx.clamp(0.0, (mw - we).max(0.0));
     ny = ny.clamp(0.0, (mh - he).max(0.0));
     state.shift = (x - nx, y - ny);
@@ -311,12 +322,10 @@ fn collapse_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
     let resize = iced::window::resize(id, iced::Size::new(size.0 as f32, size.1 as f32));
     let shift = std::mem::take(&mut state.shift);
     match state.config.window_position {
-        Some((x, y)) if shift != (0.0, 0.0) => {
-            Command::batch([
-                resize,
-                iced::window::move_to(id, iced::Point::new(x as f32, y as f32)),
-            ])
-        }
+        Some((x, y)) if shift != (0.0, 0.0) => Command::batch([
+            resize,
+            iced::window::move_to(id, iced::Point::new(x as f32, y as f32)),
+        ]),
         _ => resize,
     }
 }
@@ -338,7 +347,6 @@ fn drag_move(state: &mut State) -> Command<Message> {
 fn drag_drop(_state: &mut State, _d: Drag) -> Command<Message> {
     Command::none()
 }
-
 
 // ============================= Partagé =============================
 
@@ -524,7 +532,9 @@ fn pointer_events(
             Some(Message::DragRelease)
         }
         #[cfg(not(target_os = "linux"))]
-        iced::Event::Window(iced::window::Event::Moved(p)) => Some(Message::WindowMoved((p.x, p.y))),
+        iced::Event::Window(iced::window::Event::Moved(p)) => {
+            Some(Message::WindowMoved((p.x, p.y)))
+        }
         #[cfg(target_os = "linux")]
         iced::Event::Window(iced::window::Event::Resized(size)) => {
             Some(Message::SurfaceResized((size.width, size.height)))
@@ -544,12 +554,14 @@ struct SettingsDraft {
     severities: [bool; 6],
     sound_enabled: bool,
     sound_file: String,
+    theme: config::ThemeChoice,
 }
 
 fn draft_from(cfg: &Config) -> SettingsDraft {
     SettingsDraft {
         url: cfg.zabbix_url.clone(),
         token: cfg.zabbix_token.clone(),
+        theme: cfg.theme,
         refresh: cfg.refresh_secs.to_string(),
         groups: cfg.groups.join(", "),
         severities: {
@@ -585,6 +597,7 @@ fn apply_draft(cfg: &mut Config, d: &SettingsDraft) {
     if !chosen.is_empty() {
         cfg.severities = chosen;
     }
+    cfg.theme = d.theme;
     cfg.sound_enabled = d.sound_enabled;
     if !d.sound_file.trim().is_empty() {
         cfg.sound_file = d.sound_file.trim().to_string();
@@ -605,6 +618,7 @@ enum Message {
     DraftGroups(String),
     DraftSoundFile(String),
     DraftSeverity(u8, bool),
+    DraftTheme(config::ThemeChoice),
     DraftSoundEnabled(bool),
     CopyProblem(String),
     /// Fenetre ouverte (backend non-Linux) : capture son identifiant.
@@ -772,10 +786,12 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
         }
         Message::CloseSettings => {
             state.settings_open = false;
+            apply_theme(state, state.config.theme);
             Command::none()
         }
         Message::SaveSettings => {
             apply_draft(&mut state.config, &state.draft);
+            apply_theme(state, state.config.theme);
             if let Err(e) = state.config.save() {
                 state.error = Some(format!("sauvegarde config : {e}"));
             }
@@ -801,6 +817,12 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
         }
         Message::DraftSoundFile(v) => {
             state.draft.sound_file = v;
+            Command::none()
+        }
+        Message::DraftTheme(choice) => {
+            // Apercu immediat ; Annuler restaure le theme enregistre.
+            state.draft.theme = choice;
+            apply_theme(state, choice);
             Command::none()
         }
         Message::DraftSeverity(level, on) => {
@@ -886,7 +908,11 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
         Message::WindowMoved((x, y)) => {
             // La position retenue est celle de la pastille : deplie vers le
             // haut ou a gauche, la fenetre est decalee de `shift`.
-            let (sx, sy) = if state.collapsed { (0.0, 0.0) } else { state.shift };
+            let (sx, sy) = if state.collapsed {
+                (0.0, 0.0)
+            } else {
+                state.shift
+            };
             let (x, y) = (x + sx, y + sy);
             state.config.window_position = Some((x.round() as i32, y.round() as i32));
             state.position_dirty_at = Some(Instant::now());
@@ -895,6 +921,14 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
         // Consommes par le backend Linux ; inertes ailleurs.
         Message::SetInputRegion(_) => Command::none(),
     }
+}
+
+/// Fixe la palette selon un choix de theme et le dernier mode du systeme.
+fn apply_theme(state: &State, choice: config::ThemeChoice) {
+    DARK.store(
+        resolve_dark(choice, state.system_mode),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// Le widget est deplie : les nouveaux problemes sont vus, fin du clignotement.
@@ -954,7 +988,10 @@ fn settings_view(state: &State) -> Element<'_, Message> {
     };
 
     let refresh = row![
-        text("Refresh (s)").size(12).color(pal_text()).width(label_w),
+        text("Refresh (s)")
+            .size(12)
+            .color(pal_text())
+            .width(label_w),
         text_input("30", &d.refresh)
             .on_input(Message::DraftRefresh)
             .size(12),
@@ -964,9 +1001,12 @@ fn settings_view(state: &State) -> Element<'_, Message> {
 
     let groups = row![
         text("Groupes").size(12).color(pal_text()).width(label_w),
-        text_input("noms (ou ids), virgules, * accepté (vide = tous)", &d.groups)
-            .on_input(Message::DraftGroups)
-            .size(12),
+        text_input(
+            "noms (ou ids), virgules, * accepté (vide = tous)",
+            &d.groups
+        )
+        .on_input(Message::DraftGroups)
+        .size(12),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
@@ -984,6 +1024,20 @@ fn settings_view(state: &State) -> Element<'_, Message> {
         row![sev_box(2), sev_box(1), sev_box(0)].spacing(14),
     ]
     .spacing(8);
+
+    let theme_radio = |label: &'static str, value: config::ThemeChoice| {
+        radio(label, value, Some(d.theme), Message::DraftTheme)
+            .size(16)
+            .text_size(12)
+    };
+    let theme = row![
+        text("Thème").size(12).color(pal_text()).width(label_w),
+        theme_radio("Auto", config::ThemeChoice::Auto),
+        theme_radio("Clair", config::ThemeChoice::Light),
+        theme_radio("Sombre", config::ThemeChoice::Dark),
+    ]
+    .spacing(12)
+    .align_y(iced::Alignment::Center);
 
     let sound = checkbox(d.sound_enabled)
         .label("Son sur nouveau problème")
@@ -1011,7 +1065,7 @@ fn settings_view(state: &State) -> Element<'_, Message> {
         .color(color_muted());
 
     let col = column![
-        title, url, token, env_hint, refresh, groups, severity, sound, sound_file, actions,
+        title, url, token, env_hint, refresh, groups, severity, theme, sound, sound_file, actions,
         hint
     ]
     .spacing(12)
@@ -1029,7 +1083,11 @@ fn collapsed_view(state: &State) -> Element<'_, Message> {
     } else {
         (pal_base(), worst_color(state))
     };
-    let muted = if bg == pal_base() { color_muted() } else { pal_base() };
+    let muted = if bg == pal_base() {
+        color_muted()
+    } else {
+        pal_base()
+    };
     let content: Element<'_, Message> = if state.config.vertical {
         // Pastille etroite pour un bord d'ecran : point, compteur, legende.
         let (mark, value) = if dragging(state) {
@@ -1109,8 +1167,8 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     .interaction(iced::mouse::Interaction::Grab);
 
     let header = row![drag_zone, copied_tag, settings_btn, collapse_btn, quit_btn]
-    .spacing(10)
-    .align_y(iced::Alignment::Center);
+        .spacing(10)
+        .align_y(iced::Alignment::Center);
 
     let mut col = Column::new().spacing(8).padding(14).push(header);
 
@@ -1363,7 +1421,10 @@ mod tests {
         let m = (40, 10, 20, 30);
         assert_eq!(dropped_margin(m, Corner::TopRight, 50.0), (40, 0, 20, 30));
         assert_eq!(dropped_margin(m, Corner::TopLeft, 50.0), (40, 10, 20, 80));
-        assert_eq!(dropped_margin(m, Corner::BottomRight, -5.0), (40, 15, 20, 30));
+        assert_eq!(
+            dropped_margin(m, Corner::BottomRight, -5.0),
+            (40, 15, 20, 30)
+        );
     }
 
     fn state_with(h: f32, top: i32, collapsed: bool, up: bool) -> State {
@@ -1402,14 +1463,29 @@ mod tests {
     #[test]
     fn panel_rect_expands_up_and_clamps() {
         // Replie : la pastille a sa place.
-        assert_eq!(panel_rect(&state_with(1152.0, 900, true, false)), (900.0, 96.0));
+        assert_eq!(
+            panel_rect(&state_with(1152.0, 900, true, false)),
+            (900.0, 96.0)
+        );
         // Deplie vers le haut : bas du panneau = bas de la pastille.
-        assert_eq!(panel_rect(&state_with(1152.0, 900, false, true)), (436.0, 560.0));
+        assert_eq!(
+            panel_rect(&state_with(1152.0, 900, false, true)),
+            (436.0, 560.0)
+        );
         // Vers le bas mais trop pres du bord : borne a l'ecran.
-        assert_eq!(panel_rect(&state_with(1152.0, 800, false, false)), (592.0, 560.0));
+        assert_eq!(
+            panel_rect(&state_with(1152.0, 800, false, false)),
+            (592.0, 560.0)
+        );
         // Vers le haut depuis le haut : borne a 0.
-        assert_eq!(panel_rect(&state_with(1152.0, 100, false, true)), (0.0, 560.0));
+        assert_eq!(
+            panel_rect(&state_with(1152.0, 100, false, true)),
+            (0.0, 560.0)
+        );
         // Hauteur inconnue : pas de bornage haut.
-        assert_eq!(panel_rect(&state_with(0.0, 900, false, false)), (900.0, 560.0));
+        assert_eq!(
+            panel_rect(&state_with(0.0, 900, false, false)),
+            (900.0, 560.0)
+        );
     }
 }

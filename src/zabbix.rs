@@ -326,7 +326,10 @@ mod tests {
         assert!(glob_match("*", "n'importe quoi"));
         assert!(glob_match("a*b*c", "a--b--c"));
         assert!(!glob_match("a*b*c", "a--c--b"));
-        assert!(glob_match("*JBoss*", "Le service JBoss SUB n'est pas disponible"));
+        assert!(glob_match(
+            "*JBoss*",
+            "Le service JBoss SUB n'est pas disponible"
+        ));
     }
 
     #[test]

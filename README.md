@@ -71,7 +71,7 @@ La plupart des réglages sont modifiables depuis la page ⚙ du widget.
 |---|---|---|
 | `zabbix_url` | URL de base Zabbix ou endpoint `api_jsonrpc.php` | vide |
 | `zabbix_token` | token API Zabbix | vide |
-| `theme` | `auto` (suit le système), `light` ou `dark` | `auto` |
+| `theme` | `auto` (suit le système), `light` ou `dark` ; réglable dans la page ⚙ avec aperçu immédiat | `auto` |
 | `refresh_secs` | intervalle de rafraîchissement (s) | `30` |
 | `severities` | sévérités affichées : `0` Non classé, `1` Information, `2` Avertissement, `3` Moyenne, `4` Haute, `5` Désastre | `[4, 5]` |
 | `groups` | groupes d'hôtes **par nom** (joker `*` accepté, ex. `"ENV_*"`) ou par identifiant ; vide = tous | `[]` |
