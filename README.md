@@ -23,7 +23,8 @@ avec [iced](https://iced.rs).
 - La pastille repliée **clignote** (fond à la couleur de la pire nouvelle
   alerte) tant que le widget n'a pas été déplié depuis l'apparition d'un
   nouveau problème. Un problème résolu entre-temps cesse de compter.
-- Dans la moitié basse de l'écran, le widget se **déplie vers le haut**.
+- Le widget se déplie **vers le centre de l'écran** (en bas vers le haut, à droite
+  vers la gauche) et reste toujours entièrement dans l'écran.
 - Glisser-déposer pour le déplacer (le clic simple déplie).
 - Clic sur un problème : copie `hôte · intitulé` dans le presse-papier.
 - Page de réglages intégrée (⚙), persistée dans un fichier TOML.

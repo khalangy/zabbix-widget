@@ -170,9 +170,12 @@ fn sync_input_region(state: &mut State) -> Command<Message> {
 /// Deplie (Linux) : choisit le sens selon la moitie d'ecran de la pastille.
 #[cfg(target_os = "linux")]
 fn expand_cmd(state: &mut State, _size: (u32, u32)) -> Command<Message> {
-    let hc = state.config.collapsed_size.1 as f32;
-    let center = state.config.margin.0 as f32 + hc / 2.0;
-    state.expand_up = state.surface_h > 0.0 && center > state.surface_h / 2.0;
+    let (wc, hc) = state.config.collapsed_size;
+    let center_y = state.config.margin.0 as f32 + hc as f32 / 2.0;
+    let center_x = pill_x(state) + wc as f32 / 2.0;
+    // Vers le centre de l'ecran : en bas vers le haut, a droite vers la gauche.
+    state.expand_up = state.surface_h > 0.0 && center_y > state.surface_h / 2.0;
+    state.expand_left = state.surface_w > 0.0 && center_x > state.surface_w / 2.0;
     Command::none()
 }
 
@@ -188,7 +191,7 @@ fn place<'a>(state: &State, content: Element<'a, Message>) -> Element<'a, Messag
     let (top, h) = panel_rect(state);
     let x = panel_x(state);
     let w = panel_width(state) as f32;
-    column![
+    let layout = column![
         Space::new().height(Length::Fixed(top)),
         row![
             Space::new().width(Length::Fixed(x)),
@@ -196,7 +199,16 @@ fn place<'a>(state: &State, content: Element<'a, Message>) -> Element<'a, Messag
                 .width(Length::Fixed(w))
                 .height(Length::Fixed(h)),
         ],
-    ]
+    ];
+    // iced_layershell n'emet pas `Resized` a la creation de la surface : le
+    // capteur fournit la taille reelle (donc celle de l'ecran) des le 1er rendu.
+    iced::widget::sensor(
+        container(layout)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_show(|size| Message::SurfaceResized((size.width, size.height)))
+    .on_resize(|size| Message::SurfaceResized((size.width, size.height)))
     .into()
 }
 
@@ -245,40 +257,41 @@ fn subscription(state: &State) -> Subscription<Message> {
     Subscription::batch(subs)
 }
 
-/// Deplie (hors Linux) : si la pastille est dans la moitie basse de l'ecran,
-/// la fenetre remonte de la difference de hauteur pour grandir vers le haut.
+/// Deplie (hors Linux) : la fenetre grandit vers le centre de l'ecran (en bas
+/// vers le haut, a droite vers la gauche) et reste dans l'ecran.
 #[cfg(not(target_os = "linux"))]
 fn expand_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
     let Some(id) = state.window_id else {
         return Command::none();
     };
     let resize = iced::window::resize(id, iced::Size::new(size.0 as f32, size.1 as f32));
-    let (Some((x, y)), Some((_, mh))) = (state.config.window_position, state.monitor) else {
+    let (Some((x, y)), Some((mw, mh))) = (state.config.window_position, state.monitor) else {
         return resize;
     };
-    let hc = state.config.collapsed_size.1 as f32;
-    let he = size.1 as f32;
-    if (y as f32 + hc / 2.0) <= mh / 2.0 || he <= hc {
+    let (x, y) = (x as f32, y as f32);
+    let (wc, hc) = (state.config.collapsed_size.0 as f32, state.config.collapsed_size.1 as f32);
+    let (we, he) = (size.0 as f32, size.1 as f32);
+    let mut nx = if x + wc / 2.0 > mw / 2.0 { x + wc - we } else { x };
+    let mut ny = if y + hc / 2.0 > mh / 2.0 { y + hc - he } else { y };
+    nx = nx.clamp(0.0, (mw - we).max(0.0));
+    ny = ny.clamp(0.0, (mh - he).max(0.0));
+    state.shift = (x - nx, y - ny);
+    if state.shift == (0.0, 0.0) {
         return resize;
     }
-    let new_y = (y as f32 + hc - he).max(0.0);
-    state.shift_up = y as f32 - new_y;
-    Command::batch([
-        iced::window::move_to(id, iced::Point::new(x as f32, new_y)),
-        resize,
-    ])
+    Command::batch([iced::window::move_to(id, iced::Point::new(nx, ny)), resize])
 }
 
-/// Replie (hors Linux) : retaille et redescend si on etait monte au depli.
+/// Replie (hors Linux) : retaille et revient a la place de la pastille.
 #[cfg(not(target_os = "linux"))]
 fn collapse_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
     let Some(id) = state.window_id else {
         return Command::none();
     };
     let resize = iced::window::resize(id, iced::Size::new(size.0 as f32, size.1 as f32));
-    let shift = std::mem::take(&mut state.shift_up);
+    let shift = std::mem::take(&mut state.shift);
     match state.config.window_position {
-        Some((x, y)) if shift > 0.0 => {
+        Some((x, y)) if shift != (0.0, 0.0) => {
             Command::batch([
                 resize,
                 iced::window::move_to(id, iced::Point::new(x as f32, y as f32)),
@@ -350,12 +363,15 @@ struct State {
     /// Depli vers le haut en cours (Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     expand_up: bool,
+    /// Depli vers la gauche en cours (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    expand_left: bool,
     /// Taille de l'ecran de la fenetre (hors Linux).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     monitor: Option<(f32, f32)>,
-    /// Decalage vers le haut applique au depli (hors Linux), 0 sinon.
+    /// Decalage (x, y) applique a la fenetre au depli (hors Linux).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
-    shift_up: f32,
+    shift: (f32, f32),
 }
 
 /// Abonnements communs : tick, pointeur, et clignotement si necessaire.
@@ -384,20 +400,35 @@ fn panel_width(state: &State) -> u32 {
 /// l'accroche (le panneau deplie s'etend alors vers la gauche). Borne a l'ecran.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn panel_x(state: &State) -> f32 {
+    let wc = state.config.collapsed_size.0 as f32;
     let w = panel_width(state) as f32;
     let sw = state.surface_w;
-    let (_, right, _, left) = state.config.margin;
-    let x = if state.config.anchor.is_left() {
-        left as f32
-    } else if sw > 0.0 {
-        sw - right as f32 - w
+    let pill = pill_x(state);
+    let x = if !state.collapsed && state.expand_left {
+        pill + wc - w
     } else {
-        0.0
+        pill
     };
     if sw > 0.0 {
         x.clamp(0.0, (sw - w).max(0.0))
     } else {
         x.max(0.0)
+    }
+}
+
+/// Abscisse de la pastille repliee : ecart au bord gauche, ou au bord droit
+/// selon l'accroche.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn pill_x(state: &State) -> f32 {
+    let wc = state.config.collapsed_size.0 as f32;
+    let sw = state.surface_w;
+    let (_, right, _, left) = state.config.margin;
+    if state.config.anchor.is_left() {
+        left as f32
+    } else if sw > 0.0 {
+        sw - right as f32 - wc
+    } else {
+        0.0
     }
 }
 
@@ -734,6 +765,9 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             Command::none()
         }
         Message::SurfaceResized((w, h)) => {
+            if (w, h) != (state.surface_w, state.surface_h) {
+                eprintln!("surface : {w} x {h}");
+            }
             state.surface_w = w;
             state.surface_h = h;
             Command::none()
@@ -782,8 +816,9 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
         },
         Message::WindowMoved((x, y)) => {
             // La position retenue est celle de la pastille : deplie vers le
-            // haut, la fenetre est plus haut de `shift_up`.
-            let y = y + if state.collapsed { 0.0 } else { state.shift_up };
+            // haut ou a gauche, la fenetre est decalee de `shift`.
+            let (sx, sy) = if state.collapsed { (0.0, 0.0) } else { state.shift };
+            let (x, y) = (x + sx, y + sy);
             state.config.window_position = Some((x.round() as i32, y.round() as i32));
             state.position_dirty_at = Some(Instant::now());
             Command::none()
@@ -1214,9 +1249,13 @@ mod tests {
         s.config.anchor = Corner::TopRight;
         s.config.margin = (0, 10, 0, 0);
         assert_eq!(panel_x(&s), 2752.0 - 10.0 - 44.0);
-        // Deplie a droite : s'etend vers la gauche, bord droit fixe.
+        // Deplie vers la gauche : bord droit aligne sur celui de la pastille.
         s.collapsed = false;
+        s.expand_left = true;
         assert_eq!(panel_x(&s), 2752.0 - 10.0 - 380.0);
+        // Vers la droite mais trop pres du bord : borne a l'ecran.
+        s.expand_left = false;
+        assert_eq!(panel_x(&s), 2752.0 - 380.0);
         // Marge aberrante : borne a l'ecran.
         s.config.margin = (0, 5000, 0, 0);
         assert_eq!(panel_x(&s), 0.0);
