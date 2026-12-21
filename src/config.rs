@@ -46,7 +46,10 @@ pub struct Config {
     /// Taille de la surface dépliée (largeur, hauteur).
     pub expanded_size: (u32, u32),
     /// Marge (haut, droite, bas, gauche) de la surface (Linux uniquement).
+    /// Mise à jour par glisser-déposer.
     pub margin: (i32, i32, i32, i32),
+    /// Position de la fenêtre (hors Linux), mise à jour par glisser-déposer.
+    pub window_position: Option<(i32, i32)>,
 }
 
 impl Default for Config {
@@ -63,6 +66,7 @@ impl Default for Config {
             collapsed_size: (168, 38),
             expanded_size: (380, 560),
             margin: (12, 12, 0, 0),
+            window_position: None,
         }
     }
 }

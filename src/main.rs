@@ -91,6 +91,10 @@ impl TryInto<iced_layershell::actions::LayerShellCustomActionWithId> for Message
                 None,
                 LayerShellCustomAction::SizeChange(size),
             )),
+            Message::SetMargin(margin) => Ok(LayerShellCustomActionWithId::new(
+                None,
+                LayerShellCustomAction::MarginChange(margin),
+            )),
             other => Err(other),
         }
     }
@@ -98,13 +102,28 @@ impl TryInto<iced_layershell::actions::LayerShellCustomActionWithId> for Message
 
 #[cfg(target_os = "linux")]
 fn subscription(_: &State) -> Subscription<Message> {
-    iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick)
+    Subscription::batch([
+        iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick),
+        iced::event::listen_with(pointer_events),
+    ])
 }
 
 /// Redimensionne la surface layer-shell (consomme par le TryInto ci-dessus).
 #[cfg(target_os = "linux")]
 fn resize_cmd(_state: &State, size: (u32, u32)) -> Command<Message> {
     Command::done(Message::Resize(size))
+}
+
+/// Deplacement en cours (Linux) : la surface est ancree en haut a droite, on
+/// decale donc ses marges haut/droite du deplacement du curseur. Le point de
+/// saisie reste fixe : une fois la surface deplacee, le curseur y revient.
+#[cfg(target_os = "linux")]
+fn drag_cmd(state: &mut State, dx: f32, dy: f32) -> Command<Message> {
+    let (top, right, bottom, left) = state.config.margin;
+    let top = (top + dy.round() as i32).max(0);
+    let right = (right - dx.round() as i32).max(0);
+    state.config.margin = (top, right, bottom, left);
+    Command::done(Message::SetMargin(state.config.margin))
 }
 
 // ========================== Backend non-Linux ==========================
@@ -115,6 +134,10 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 
     let cfg = Config::load_or_create();
     let (w, h) = cfg.collapsed_size;
+    let position = match cfg.window_position {
+        Some((x, y)) => window::Position::Specific(iced::Point::new(x as f32, y as f32)),
+        None => window::Position::default(),
+    };
 
     iced::application(
         move || State {
@@ -130,6 +153,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     .subscription(subscription)
     .window(window::Settings {
         size: iced::Size::new(w as f32, h as f32),
+        position,
         decorations: false,
         transparent: true,
         resizable: false,
@@ -145,7 +169,20 @@ fn subscription(_: &State) -> Subscription<Message> {
     Subscription::batch([
         iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick),
         iced::window::open_events().map(Message::WindowOpened),
+        iced::event::listen_with(pointer_events),
     ])
+}
+
+/// Deplacement (hors Linux) : on passe la main au deplacement natif de la
+/// fenetre ; la nouvelle position arrive ensuite via `WindowMoved`.
+#[cfg(not(target_os = "linux"))]
+fn drag_cmd(state: &mut State, _dx: f32, _dy: f32) -> Command<Message> {
+    // Le systeme gere le relachement : on ne le recevra pas.
+    state.drag = None;
+    match state.window_id {
+        Some(id) => iced::window::drag(id),
+        None => Command::none(),
+    }
 }
 
 /// Redimensionne la fenetre classique via son identifiant.
@@ -177,6 +214,45 @@ struct State {
     copied_at: Option<Instant>,
     /// Identifiant de la fenetre (backend non-Linux uniquement).
     window_id: Option<iced::window::Id>,
+    /// Derniere position connue du curseur (coordonnees locales a la surface).
+    cursor: (f32, f32),
+    /// Glisser-deposer en cours.
+    drag: Option<Drag>,
+    /// Position de fenetre modifiee, a enregistrer (hors Linux, anti-rafale).
+    position_dirty_at: Option<Instant>,
+}
+
+/// Seuil (px) au-dela duquel un appui devient un deplacement et non un clic.
+const DRAG_THRESHOLD: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+struct Drag {
+    /// Point de saisie, local a la surface.
+    grab: (f32, f32),
+    /// Le seuil a ete franchi : c'est un deplacement, pas un clic.
+    moved: bool,
+    /// Saisie sur la pastille repliee (un simple clic la deplie).
+    from_pill: bool,
+}
+
+/// Evenements pointeur utiles au glisser-deposer (et position de fenetre).
+fn pointer_events(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _id: iced::window::Id,
+) -> Option<Message> {
+    use iced::mouse;
+    match event {
+        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some(Message::CursorMoved((position.x, position.y)))
+        }
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::DragRelease)
+        }
+        #[cfg(not(target_os = "linux"))]
+        iced::Event::Window(iced::window::Event::Moved(p)) => Some(Message::WindowMoved((p.x, p.y))),
+        _ => None,
+    }
 }
 
 /// Tampons d'edition de la page de reglages (chaines, validees a l'enregistrement).
@@ -248,6 +324,16 @@ enum Message {
     /// Fenetre ouverte (backend non-Linux) : capture son identifiant.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     WindowOpened(iced::window::Id),
+    /// Appui sur une zone de saisie (true = pastille repliee).
+    DragPress(bool),
+    CursorMoved((f32, f32)),
+    DragRelease,
+    /// Nouvelle marge de la surface (consommee par le backend Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    SetMargin((i32, i32, i32, i32)),
+    /// Fenetre deplacee (backend non-Linux).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    WindowMoved((f32, f32)),
 }
 
 /// Joue le son d'alerte en tache detachee (pw-play, PipeWire). Echec silencieux.
@@ -287,6 +373,15 @@ fn play_alert(sound_file: &str) {
 fn update(state: &mut State, message: Message) -> Command<Message> {
     match message {
         Message::Tick => {
+            // Position de fenetre stabilisee depuis 1 s : on l'enregistre.
+            if let Some(t) = state.position_dirty_at {
+                if t.elapsed() >= Duration::from_secs(1) {
+                    state.position_dirty_at = None;
+                    if let Err(e) = state.config.save() {
+                        state.error = Some(format!("sauvegarde config : {e}"));
+                    }
+                }
+            }
             let due = state
                 .last_fetch
                 .map(|t| t.elapsed() >= Duration::from_secs(state.config.refresh_secs))
@@ -395,8 +490,46 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
             state.window_id = Some(id);
             Command::none()
         }
-        // Consomme par le backend Linux ; inerte ailleurs.
-        Message::Resize(_) => Command::none(),
+        Message::DragPress(from_pill) => {
+            state.drag = Some(Drag {
+                grab: state.cursor,
+                moved: false,
+                from_pill,
+            });
+            Command::none()
+        }
+        Message::CursorMoved(pos) => {
+            state.cursor = pos;
+            let Some(drag) = state.drag.as_mut() else {
+                return Command::none();
+            };
+            let dx = pos.0 - drag.grab.0;
+            let dy = pos.1 - drag.grab.1;
+            if !drag.moved && dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
+                return Command::none();
+            }
+            drag.moved = true;
+            drag_cmd(state, dx, dy)
+        }
+        Message::DragRelease => match state.drag.take() {
+            // Simple clic sur la pastille : on deplie.
+            Some(d) if !d.moved && d.from_pill => Command::done(Message::ToggleCollapsed),
+            // Fin de deplacement : on enregistre la nouvelle marge.
+            Some(d) if d.moved => {
+                if let Err(e) = state.config.save() {
+                    state.error = Some(format!("sauvegarde config : {e}"));
+                }
+                Command::none()
+            }
+            _ => Command::none(),
+        },
+        Message::WindowMoved((x, y)) => {
+            state.config.window_position = Some((x.round() as i32, y.round() as i32));
+            state.position_dirty_at = Some(Instant::now());
+            Command::none()
+        }
+        // Consommes par le backend Linux ; inertes ailleurs.
+        Message::Resize(_) | Message::SetMargin(_) => Command::none(),
     }
 }
 
@@ -522,8 +655,10 @@ fn collapsed_view(state: &State) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
+    // Clic court = deplier (au relachement), appui + glisser = deplacer.
     mouse_area(panel(content))
-        .on_press(Message::ToggleCollapsed)
+        .on_press(Message::DragPress(true))
+        .interaction(iced::mouse::Interaction::Grab)
         .into()
 }
 
@@ -546,13 +681,17 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     let collapse_btn = mouse_area(text("▴ replier").size(12).color(color_muted()))
         .on_press(Message::ToggleCollapsed);
 
-    let header = row![
-        title,
-        Space::new().width(Length::Fill),
-        copied_tag,
-        settings_btn,
-        collapse_btn
-    ]
+    // Zone de saisie pour deplacer le widget : poignee + titre + espace libre.
+    let grip = text("⠿").size(14).color(color_muted());
+    let drag_zone = mouse_area(
+        row![grip, title, Space::new().width(Length::Fill)]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+    )
+    .on_press(Message::DragPress(false))
+    .interaction(iced::mouse::Interaction::Grab);
+
+    let header = row![drag_zone, copied_tag, settings_btn, collapse_btn]
     .spacing(10)
     .align_y(iced::Alignment::Center);
 
