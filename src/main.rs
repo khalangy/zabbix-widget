@@ -38,6 +38,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 // ============================ Backend Linux ============================
 
+// La surface est une BANDE transparente de toute la hauteur de l'ecran, collee
+// au bord gauche ou droit. Le panneau (pastille ou liste) est dessine dedans a
+// la hauteur voulue, et seule sa zone capte les clics (region d'entree) : le
+// reste de la bande laisse passer les clics (dock, fenetres).
+// Avantages : la hauteur de l'ecran est connue (sens de depli exact) et le
+// glisser vertical ne deplace que le dessin, sans course avec le compositeur.
+
 #[cfg(target_os = "linux")]
 fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     use iced_layershell::application;
@@ -46,15 +53,15 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 
     let cfg = Config::load_or_create();
     let collapsed_size = cfg.collapsed_size;
-    let margin = cfg.margin;
-    let anchor = match cfg.anchor {
-        config::Corner::TopRight => Anchor::Top | Anchor::Right,
-        config::Corner::TopLeft => Anchor::Top | Anchor::Left,
-        config::Corner::BottomRight => Anchor::Bottom | Anchor::Right,
-        config::Corner::BottomLeft => Anchor::Bottom | Anchor::Left,
+    let margin = surface_margin(&cfg);
+    let side = if cfg.anchor.is_left() {
+        Anchor::Left
+    } else {
+        Anchor::Right
     };
-    // -1 : ignore les zones reservees (panneaux, docks), marges depuis le bord
-    // reel de l'ecran. 0 : se place dans la zone libre restante.
+    let anchor = Anchor::Top | Anchor::Bottom | side;
+    // -1 : ignore les zones reservees (panneaux, docks), la bande couvre toute
+    // la hauteur de l'ecran. 0 : la bande se limite a la zone libre.
     let exclusive_zone = if cfg.ignore_exclusive_zones { -1 } else { 0 };
 
     application(
@@ -71,7 +78,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     .subscription(subscription)
     .settings(Settings {
         layer_settings: LayerShellSettings {
-            size: Some(collapsed_size),
+            // Hauteur 0 + ancrage haut et bas : la bande prend toute la hauteur.
+            size: Some((collapsed_size.0, 0)),
             exclusive_zone,
             anchor,
             margin,
@@ -104,48 +112,112 @@ impl TryInto<iced_layershell::actions::LayerShellCustomActionWithId> for Message
                 None,
                 LayerShellCustomAction::MarginChange(margin),
             )),
+            Message::SetInputRegion((x, y, w, h)) => Ok(LayerShellCustomActionWithId::new(
+                None,
+                LayerShellCustomAction::SetInputRegion(
+                    iced_layershell::actions::ActionCallback::new(move |region| {
+                        // La region est reutilisee d'un appel a l'autre : on la
+                        // vide largement avant d'ajouter le rectangle du panneau.
+                        region.subtract(0, 0, 100_000, 100_000);
+                        region.add(x, y, w, h);
+                    }),
+                ),
+            )),
             other => Err(other),
         }
     }
 }
 
+/// Marges transmises au compositeur : seulement le bord lateral, la position
+/// verticale est geree a l'interieur de la bande (`margin.0`).
 #[cfg(target_os = "linux")]
-fn subscription(_: &State) -> Subscription<Message> {
-    Subscription::batch([
-        iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick),
-        iced::event::listen_with(pointer_events),
-    ])
+fn surface_margin(cfg: &Config) -> (i32, i32, i32, i32) {
+    let (_, right, _, left) = cfg.margin;
+    (0, right, 0, left)
 }
 
-/// Redimensionne la surface layer-shell (consomme par le TryInto ci-dessus).
+#[cfg(target_os = "linux")]
+fn subscription(state: &State) -> Subscription<Message> {
+    Subscription::batch(common_subscriptions(state))
+}
+
+/// Redimensionne la bande : seule la largeur change, la hauteur reste celle
+/// de l'ecran (0 = etirement entre les ancrages haut et bas).
 #[cfg(target_os = "linux")]
 fn resize_cmd(_state: &State, size: (u32, u32)) -> Command<Message> {
-    Command::done(Message::Resize(size))
+    Command::done(Message::Resize((size.0, 0)))
 }
 
-/// Deplacement en cours (Linux) : la surface ne bouge PAS pendant le glisser.
-/// La deplacer en direct cree une course avec le compositeur (les evenements
-/// pointeur arrivent avant que la nouvelle marge soit appliquee, le decalage
-/// s'additionne et diverge). Surface immobile = coordonnees coherentes.
+/// Debut de deplacement (Linux) : rien a demander au compositeur.
 #[cfg(target_os = "linux")]
 fn drag_move(_state: &mut State) -> Command<Message> {
     Command::none()
 }
 
-/// Depot (Linux) : deplacement total calcule une seule fois au relachement.
-/// On decale les marges des deux bords du coin d'accroche : vers la droite,
-/// la marge gauche augmente (accroche gauche) ou la droite diminue (accroche
-/// droite) ; idem en vertical avec haut/bas.
+/// Deplacement vertical en direct (Linux) : la bande ne bouge pas, on deplace
+/// seulement le dessin, les coordonnees du curseur restent donc coherentes.
+#[cfg(target_os = "linux")]
+fn drag_live(state: &mut State, d: Drag, dy: f32) {
+    let max = (state.surface_h - state.config.collapsed_size.1 as f32).max(0.0);
+    let top = (d.origin_margin.0 as f32 + dy).clamp(0.0, if state.surface_h > 0.0 { max } else { f32::MAX });
+    state.config.margin.0 = top.round() as i32;
+}
+
+/// Depot (Linux) : la position verticale est deja appliquee en direct ; le
+/// deplacement horizontal (marge laterale) est applique une seule fois ici.
 #[cfg(target_os = "linux")]
 fn drag_drop(state: &mut State, d: Drag) -> Command<Message> {
     let dx = state.cursor.0 - d.grab.0;
-    let dy = state.cursor.1 - d.grab.1;
-    let corner = state.config.anchor;
-    state.config.margin = config::sane_margin(dropped_margin(d.origin_margin, corner, dx, dy));
+    let top = state.config.margin.0;
+    let mut m = dropped_margin(d.origin_margin, state.config.anchor, dx);
+    m.0 = top;
+    state.config.margin = config::sane_margin(m);
     if let Err(e) = state.config.save() {
         state.error = Some(format!("sauvegarde config : {e}"));
     }
-    Command::done(Message::SetMargin(state.config.margin))
+    Command::done(Message::SetMargin(surface_margin(&state.config)))
+}
+
+/// Region de clic = rectangle du panneau dans la bande, envoyee seulement si
+/// elle a change (chaque envoi provoque un commit de la surface).
+#[cfg(target_os = "linux")]
+fn sync_input_region(state: &mut State) -> Command<Message> {
+    let (top, h) = panel_rect(state);
+    let w = panel_width(state);
+    let rect = (0, top.round() as i32, w as i32, h.round() as i32);
+    if state.last_region == Some(rect) {
+        return Command::none();
+    }
+    state.last_region = Some(rect);
+    Command::done(Message::SetInputRegion(rect))
+}
+
+/// Deplie (Linux) : choisit le sens selon la moitie d'ecran de la pastille.
+#[cfg(target_os = "linux")]
+fn expand_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
+    let hc = state.config.collapsed_size.1 as f32;
+    let center = state.config.margin.0 as f32 + hc / 2.0;
+    state.expand_up = state.surface_h > 0.0 && center > state.surface_h / 2.0;
+    resize_cmd(state, size)
+}
+
+#[cfg(target_os = "linux")]
+fn collapse_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
+    state.expand_up = false;
+    resize_cmd(state, size)
+}
+
+/// Place le panneau a sa hauteur dans la bande transparente.
+#[cfg(target_os = "linux")]
+fn place<'a>(state: &State, content: Element<'a, Message>) -> Element<'a, Message> {
+    let (top, h) = panel_rect(state);
+    column![
+        Space::new().height(Length::Fixed(top)),
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fixed(h)),
+    ]
+    .into()
 }
 
 // ========================== Backend non-Linux ==========================
@@ -187,12 +259,53 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn subscription(_: &State) -> Subscription<Message> {
-    Subscription::batch([
-        iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick),
-        iced::window::open_events().map(Message::WindowOpened),
-        iced::event::listen_with(pointer_events),
+fn subscription(state: &State) -> Subscription<Message> {
+    let mut subs = common_subscriptions(state);
+    subs.push(iced::window::open_events().map(Message::WindowOpened));
+    Subscription::batch(subs)
+}
+
+/// Deplie (hors Linux) : si la pastille est dans la moitie basse de l'ecran,
+/// la fenetre remonte de la difference de hauteur pour grandir vers le haut.
+#[cfg(not(target_os = "linux"))]
+fn expand_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
+    let Some(id) = state.window_id else {
+        return Command::none();
+    };
+    let resize = iced::window::resize(id, iced::Size::new(size.0 as f32, size.1 as f32));
+    let (Some((x, y)), Some((_, mh))) = (state.config.window_position, state.monitor) else {
+        return resize;
+    };
+    let hc = state.config.collapsed_size.1 as f32;
+    let he = size.1 as f32;
+    if (y as f32 + hc / 2.0) <= mh / 2.0 || he <= hc {
+        return resize;
+    }
+    let new_y = (y as f32 + hc - he).max(0.0);
+    state.shift_up = y as f32 - new_y;
+    Command::batch([
+        iced::window::move_to(id, iced::Point::new(x as f32, new_y)),
+        resize,
     ])
+}
+
+/// Replie (hors Linux) : retaille et redescend si on etait monte au depli.
+#[cfg(not(target_os = "linux"))]
+fn collapse_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
+    let Some(id) = state.window_id else {
+        return Command::none();
+    };
+    let resize = iced::window::resize(id, iced::Size::new(size.0 as f32, size.1 as f32));
+    let shift = std::mem::take(&mut state.shift_up);
+    match state.config.window_position {
+        Some((x, y)) if shift > 0.0 => {
+            Command::batch([
+                resize,
+                iced::window::move_to(id, iced::Point::new(x as f32, y as f32)),
+            ])
+        }
+        _ => resize,
+    }
 }
 
 /// Deplacement (hors Linux) : on passe la main au deplacement natif de la
@@ -213,14 +326,6 @@ fn drag_drop(_state: &mut State, _d: Drag) -> Command<Message> {
     Command::none()
 }
 
-/// Redimensionne la fenetre classique via son identifiant.
-#[cfg(not(target_os = "linux"))]
-fn resize_cmd(state: &State, size: (u32, u32)) -> Command<Message> {
-    match state.window_id {
-        Some(id) => iced::window::resize(id, iced::Size::new(size.0 as f32, size.1 as f32)),
-        None => Command::none(),
-    }
-}
 
 // ============================= Partagé =============================
 
@@ -248,6 +353,70 @@ struct State {
     drag: Option<Drag>,
     /// Position de fenetre modifiee, a enregistrer (hors Linux, anti-rafale).
     position_dirty_at: Option<Instant>,
+    /// Nouveaux problemes apparus pendant que le widget etait replie, pas
+    /// encore vus : la pastille clignote tant que l'ensemble n'est pas vide.
+    unseen: HashSet<String>,
+    /// Phase du clignotement.
+    blink_on: bool,
+    /// Hauteur de la bande layer-shell (Linux), connue apres le 1er configure.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    surface_h: f32,
+    /// Derniere region de clic envoyee au compositeur (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    last_region: Option<(i32, i32, i32, i32)>,
+    /// Depli vers le haut en cours (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    expand_up: bool,
+    /// Taille de l'ecran de la fenetre (hors Linux).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    monitor: Option<(f32, f32)>,
+    /// Decalage vers le haut applique au depli (hors Linux), 0 sinon.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    shift_up: f32,
+}
+
+/// Abonnements communs : tick, pointeur, et clignotement si necessaire.
+fn common_subscriptions(state: &State) -> Vec<Subscription<Message>> {
+    let mut subs = vec![
+        iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick),
+        iced::event::listen_with(pointer_events),
+    ];
+    if state.collapsed && !state.unseen.is_empty() {
+        subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Blink));
+    }
+    subs
+}
+
+/// Largeur du panneau affiche (Linux : largeur de la region de clic).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn panel_width(state: &State) -> u32 {
+    if state.collapsed {
+        state.config.collapsed_size.0
+    } else {
+        state.config.expanded_size.0
+    }
+}
+
+/// Position verticale (haut, hauteur) du panneau dans la bande (Linux).
+/// `margin.0` est le haut de la pastille ; deplie vers le haut, le bas du
+/// panneau s'aligne sur le bas de la pastille. Toujours borne a l'ecran.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn panel_rect(state: &State) -> (f32, f32) {
+    let top = state.config.margin.0.max(0) as f32;
+    let hc = state.config.collapsed_size.1 as f32;
+    let (h, top) = if state.collapsed {
+        (hc, top)
+    } else {
+        let he = state.config.expanded_size.1 as f32;
+        let t = if state.expand_up { top + hc - he } else { top };
+        (he, t)
+    };
+    let h_screen = state.surface_h;
+    if h_screen <= 0.0 {
+        return (top.max(0.0), h);
+    }
+    let h = h.min(h_screen);
+    (top.clamp(0.0, (h_screen - h).max(0.0)), h)
 }
 
 /// Seuil (px) au-dela duquel un appui devient un deplacement et non un clic.
@@ -282,6 +451,10 @@ fn pointer_events(
         }
         #[cfg(not(target_os = "linux"))]
         iced::Event::Window(iced::window::Event::Moved(p)) => Some(Message::WindowMoved((p.x, p.y))),
+        #[cfg(target_os = "linux")]
+        iced::Event::Window(iced::window::Event::Resized(size)) => {
+            Some(Message::SurfaceResized(size.height))
+        }
         _ => None,
     }
 }
@@ -365,6 +538,17 @@ enum Message {
     /// Fenetre deplacee (backend non-Linux).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     WindowMoved((f32, f32)),
+    /// Region de clic (x, y, w, h) de la bande (consommee par le backend Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    SetInputRegion((i32, i32, i32, i32)),
+    /// Nouvelle hauteur de la bande (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    SurfaceResized(f32),
+    /// Taille de l'ecran de la fenetre (hors Linux).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    MonitorSize(Option<iced::Size>),
+    /// Bascule de phase du clignotement.
+    Blink,
 }
 
 /// Joue le son d'alerte en tache detachee (pw-play, PipeWire). Echec silencieux.
@@ -402,6 +586,14 @@ fn play_alert(sound_file: &str) {
 }
 
 fn update(state: &mut State, message: Message) -> Command<Message> {
+    let cmd = handle(state, message);
+    // Linux : la region de clic suit le panneau (position, taille, etat).
+    #[cfg(target_os = "linux")]
+    let cmd = Command::batch([cmd, sync_input_region(state)]);
+    cmd
+}
+
+fn handle(state: &mut State, message: Message) -> Command<Message> {
     match message {
         Message::Tick => {
             // Position de fenetre stabilisee depuis 1 s : on l'enregistre.
@@ -438,11 +630,24 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
                 Ok(problems) => {
                     let current: HashSet<String> =
                         problems.iter().map(|p| p.eventid.clone()).collect();
-                    if state.seeded && state.config.sound_enabled {
-                        let has_new = current.iter().any(|id| !state.known.contains(id));
-                        if has_new {
+                    if state.seeded {
+                        let new: Vec<String> = current
+                            .iter()
+                            .filter(|id| !state.known.contains(*id))
+                            .cloned()
+                            .collect();
+                        if !new.is_empty() && state.config.sound_enabled {
                             play_alert(&state.config.sound_file);
                         }
+                        // Replie : a signaler jusqu'au prochain depli.
+                        if state.collapsed {
+                            state.unseen.extend(new);
+                        }
+                    }
+                    // Un probleme resolu entre-temps ne fait plus clignoter.
+                    state.unseen.retain(|id| current.contains(id));
+                    if state.unseen.is_empty() {
+                        state.blink_on = false;
                     }
                     state.known = current;
                     state.seeded = true;
@@ -457,20 +662,25 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
             state.collapsed = !state.collapsed;
             if state.collapsed {
                 state.settings_open = false;
-            }
-            let size = if state.collapsed {
-                state.config.collapsed_size
+                let size = state.config.collapsed_size;
+                collapse_cmd(state, size)
             } else {
-                state.config.expanded_size
-            };
-            resize_cmd(state, size)
+                mark_seen(state);
+                let size = state.config.expanded_size;
+                expand_cmd(state, size)
+            }
         }
         Message::OpenSettings => {
             state.draft = draft_from(&state.config);
             state.settings_open = true;
-            state.collapsed = false;
-            let size = state.config.expanded_size;
-            resize_cmd(state, size)
+            let was_collapsed = std::mem::replace(&mut state.collapsed, false);
+            mark_seen(state);
+            if was_collapsed {
+                let size = state.config.expanded_size;
+                expand_cmd(state, size)
+            } else {
+                Command::none()
+            }
         }
         Message::CloseSettings => {
             state.settings_open = false;
@@ -519,6 +729,18 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
         }
         Message::WindowOpened(id) => {
             state.window_id = Some(id);
+            iced::window::monitor_size(id).map(Message::MonitorSize)
+        }
+        Message::MonitorSize(size) => {
+            state.monitor = size.map(|s| (s.width, s.height));
+            Command::none()
+        }
+        Message::SurfaceResized(h) => {
+            state.surface_h = h;
+            Command::none()
+        }
+        Message::Blink => {
+            state.blink_on = !state.blink_on;
             Command::none()
         }
         Message::DragPress(from_pill) => {
@@ -535,11 +757,16 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
             let Some(drag) = state.drag.as_mut() else {
                 return Command::none();
             };
-            if drag.moved {
-                return Command::none();
-            }
             let dx = pos.0 - drag.grab.0;
             let dy = pos.1 - drag.grab.1;
+            if drag.moved {
+                #[cfg(target_os = "linux")]
+                {
+                    let d = *drag;
+                    drag_live(state, d, dy);
+                }
+                return Command::none();
+            }
             if dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
                 return Command::none();
             }
@@ -555,23 +782,35 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
             _ => Command::none(),
         },
         Message::WindowMoved((x, y)) => {
+            // La position retenue est celle de la pastille : deplie vers le
+            // haut, la fenetre est plus haut de `shift_up`.
+            let y = y + if state.collapsed { 0.0 } else { state.shift_up };
             state.config.window_position = Some((x.round() as i32, y.round() as i32));
             state.position_dirty_at = Some(Instant::now());
             Command::none()
         }
         // Consommes par le backend Linux ; inertes ailleurs.
-        Message::Resize(_) | Message::SetMargin(_) => Command::none(),
+        Message::Resize(_) | Message::SetMargin(_) | Message::SetInputRegion(_) => Command::none(),
     }
 }
 
+/// Le widget est deplie : les nouveaux problemes sont vus, fin du clignotement.
+fn mark_seen(state: &mut State) {
+    state.unseen.clear();
+    state.blink_on = false;
+}
+
 fn view(state: &State) -> Element<'_, Message> {
-    if state.collapsed {
+    let content = if state.collapsed {
         collapsed_view(state)
     } else if state.settings_open {
         settings_view(state)
     } else {
         expanded_view(state)
-    }
+    };
+    #[cfg(target_os = "linux")]
+    let content = place(state, content);
+    content
 }
 
 /// Page de reglages : edite le brouillon, enregistre dans le TOML.
@@ -673,7 +912,13 @@ fn settings_view(state: &State) -> Element<'_, Message> {
 /// Pastille repliee : compteur colore par la pire severite, clic pour deplier.
 fn collapsed_view(state: &State) -> Element<'_, Message> {
     let count = state.problems.len();
-    let dot_color = worst_color(state);
+    // Clignotement : fond a la couleur de la pire nouvelle alerte, texte sombre.
+    let (bg, dot_color) = if state.blink_on && !state.unseen.is_empty() {
+        (worst_unseen_color(state), mocha_base())
+    } else {
+        (mocha_base(), worst_color(state))
+    };
+    let muted = if bg == mocha_base() { color_muted() } else { mocha_base() };
     let content: Element<'_, Message> = if state.config.vertical {
         // Pastille etroite pour un bord d'ecran : point, compteur, legende.
         let (mark, value) = if dragging(state) {
@@ -687,7 +932,7 @@ fn collapsed_view(state: &State) -> Element<'_, Message> {
             column![
                 text(mark).size(14).color(dot_color),
                 text(value).size(18).color(dot_color),
-                text("zbx").size(9).color(color_muted()),
+                text("zbx").size(9).color(muted),
             ]
             .spacing(2)
             .align_x(iced::Alignment::Center),
@@ -711,7 +956,7 @@ fn collapsed_view(state: &State) -> Element<'_, Message> {
     };
 
     // Clic court = deplier (au relachement), appui + glisser = deplacer.
-    mouse_area(panel(content))
+    mouse_area(panel_bg(content, bg))
         .on_press(Message::DragPress(true))
         .interaction(iced::mouse::Interaction::Grab)
         .into()
@@ -768,26 +1013,20 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     panel(scrollable(col))
 }
 
-/// Nouvelle marge apres un deplacement (dx, dy) selon le coin d'accroche.
+/// Nouvelle marge laterale apres un deplacement horizontal `dx` : vers la
+/// droite, la marge gauche augmente (bord gauche) ou la droite diminue.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn dropped_margin(
     origin: (i32, i32, i32, i32),
     corner: config::Corner,
     dx: f32,
-    dy: f32,
 ) -> (i32, i32, i32, i32) {
-    let (mut top, mut right, mut bottom, mut left) = origin;
+    let (top, mut right, bottom, mut left) = origin;
     let dx = dx.round() as i32;
-    let dy = dy.round() as i32;
     if corner.is_left() {
         left = (left + dx).max(0);
     } else {
         right = (right - dx).max(0);
-    }
-    if corner.is_bottom() {
-        bottom = (bottom - dy).max(0);
-    } else {
-        top = (top + dy).max(0);
     }
     (top, right, bottom, left)
 }
@@ -814,6 +1053,18 @@ fn worst_color(state: &State) -> Color {
         Some(sev) => severity_color(sev),
         None => mocha_green(),
     }
+}
+
+/// Couleur de la pire severite parmi les nouveaux problemes non vus.
+fn worst_unseen_color(state: &State) -> Color {
+    state
+        .problems
+        .iter()
+        .filter(|p| state.unseen.contains(&p.eventid))
+        .map(|p| p.severity)
+        .max()
+        .map(severity_color)
+        .unwrap_or_else(mocha_peach)
 }
 
 /// Ligne cliquable : un clic copie "hôte · intitulé" dans le presse-papier.
@@ -910,11 +1161,16 @@ fn style(_state: &State, _theme: &Theme) -> iced::theme::Style {
 
 /// Enveloppe le contenu dans un panneau Mocha a coins arrondis.
 fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    panel_bg(content, mocha_base())
+}
+
+/// Panneau arrondi avec un fond donne (clignotement de la pastille).
+fn panel_bg<'a>(content: impl Into<Element<'a, Message>>, bg: Color) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_theme| container::Style {
-            background: Some(mocha_base().into()),
+        .style(move |_theme| container::Style {
+            background: Some(bg.into()),
             border: iced::Border {
                 radius: 14.0.into(),
                 ..Default::default()
@@ -931,12 +1187,35 @@ mod tests {
     use config::Corner;
 
     #[test]
-    fn drop_follows_anchor_corner() {
+    fn drop_follows_anchor_side() {
         let m = (40, 10, 20, 30);
-        // Vers la droite (+50) et vers le bas (+70).
-        assert_eq!(dropped_margin(m, Corner::TopRight, 50.0, 70.0), (110, 0, 20, 30));
-        assert_eq!(dropped_margin(m, Corner::TopLeft, 50.0, 70.0), (110, 10, 20, 80));
-        assert_eq!(dropped_margin(m, Corner::BottomLeft, 50.0, 70.0), (40, 10, 0, 80));
-        assert_eq!(dropped_margin(m, Corner::BottomRight, -5.0, -5.0), (40, 15, 25, 30));
+        assert_eq!(dropped_margin(m, Corner::TopRight, 50.0), (40, 0, 20, 30));
+        assert_eq!(dropped_margin(m, Corner::TopLeft, 50.0), (40, 10, 20, 80));
+        assert_eq!(dropped_margin(m, Corner::BottomRight, -5.0), (40, 15, 20, 30));
+    }
+
+    fn state_with(h: f32, top: i32, collapsed: bool, up: bool) -> State {
+        let mut s = State::default();
+        s.config.collapsed_size = (44, 96);
+        s.config.expanded_size = (380, 560);
+        s.config.margin = (top, 0, 0, 0);
+        s.surface_h = h;
+        s.collapsed = collapsed;
+        s.expand_up = up;
+        s
+    }
+
+    #[test]
+    fn panel_rect_expands_up_and_clamps() {
+        // Replie : la pastille a sa place.
+        assert_eq!(panel_rect(&state_with(1152.0, 900, true, false)), (900.0, 96.0));
+        // Deplie vers le haut : bas du panneau = bas de la pastille.
+        assert_eq!(panel_rect(&state_with(1152.0, 900, false, true)), (436.0, 560.0));
+        // Vers le bas mais trop pres du bord : borne a l'ecran.
+        assert_eq!(panel_rect(&state_with(1152.0, 800, false, false)), (592.0, 560.0));
+        // Vers le haut depuis le haut : borne a 0.
+        assert_eq!(panel_rect(&state_with(1152.0, 100, false, true)), (0.0, 560.0));
+        // Hauteur inconnue : pas de bornage haut.
+        assert_eq!(panel_rect(&state_with(0.0, 900, false, false)), (900.0, 560.0));
     }
 }

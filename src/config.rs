@@ -22,7 +22,9 @@ const DEFAULT_SOUND: &str = r"C:\Windows\Media\Windows Notify System Generic.wav
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const DEFAULT_SOUND: &str = "/System/Library/Sounds/Glass.aiff";
 
-/// Coin de l'écran auquel la surface est accrochée (Linux).
+/// Bord d'accroche de la surface (Linux). Seul le côté gauche/droite compte :
+/// la position verticale est la marge haute (`margin[0]`), quel que soit le
+/// coin. Les variantes `bottom-*` restent acceptées pour compatibilité.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Corner {
@@ -36,9 +38,6 @@ pub enum Corner {
 impl Corner {
     pub fn is_left(self) -> bool {
         matches!(self, Corner::TopLeft | Corner::BottomLeft)
-    }
-    pub fn is_bottom(self) -> bool {
-        matches!(self, Corner::BottomLeft | Corner::BottomRight)
     }
 }
 

@@ -20,6 +20,11 @@ avec [iced](https://iced.rs).
   en problème. Problèmes acquittés et supprimés (maintenance) exclus.
 - Motifs d'intitulés à ignorer (`ignore_problems`).
 - Son à l'apparition d'un **nouveau** problème (pas au démarrage).
+- La pastille repliée **clignote** (fond à la couleur de la pire nouvelle
+  alerte) tant que le widget n'a pas été déplié depuis l'apparition d'un
+  nouveau problème. Un problème résolu entre-temps cesse de compter.
+- Dans la moitié basse de l'écran, le widget se **déplie vers le haut**.
+- Glisser-déposer pour le déplacer (le clic simple déplie).
 - Clic sur un problème : copie `hôte · intitulé` dans le presse-papier.
 - Page de réglages intégrée (⚙), persistée dans un fichier TOML.
 - Thème Catppuccin Mocha, coins arrondis.
@@ -71,9 +76,9 @@ La plupart des réglages sont modifiables depuis la page ⚙ du widget.
 | `sound_enabled` | son sur nouveau problème | `true` |
 | `sound_file` | fichier son | son système |
 | `collapsed_size` / `expanded_size` | tailles replié / déplié | `[168, 38]` / `[380, 560]` |
-| `margin` | marge haut, droite, bas, gauche (Linux) | `[12, 12, 0, 0]` |
-| `anchor` | coin d'accroche (Linux) : `top-right`, `top-left`, `bottom-right`, `bottom-left` | `top-right` |
-| `ignore_exclusive_zones` | ignorer les zones réservées des panneaux/docks (Linux) | `false` |
+| `margin` | haut, droite, bas, gauche (Linux) : haut = position verticale de la pastille, droite/gauche = écart au bord, bas inutilisé | `[12, 12, 0, 0]` |
+| `anchor` | bord d'accroche (Linux) : `*-left` ou `*-right` ; `top-`/`bottom-` sont équivalents | `top-right` |
+| `ignore_exclusive_zones` | ignorer les zones réservées des panneaux/docks (Linux) : la position verticale part alors du haut réel de l'écran | `false` |
 | `vertical` | pastille repliée verticale, pour un bord d'écran | `false` |
 
 ### Exemple : au-dessus d'un dock vertical à gauche
@@ -91,6 +96,11 @@ margin = [44, 0, 0, 6]   # haut, droite, bas, gauche
 ```
 
 Le glisser-déposer ajuste ensuite la position finement.
+
+Sous Linux, la surface layer-shell est une bande transparente de toute la
+hauteur de l'écran ; seule la zone du panneau capte les clics (région d'entrée),
+le reste de la bande laisse passer les clics vers le dock et les fenêtres. Cela
+donne la hauteur de l'écran (sens du dépli) et un glisser vertical fluide.
 
 Sous Unix, le fichier est écrit en mode `0600` puisqu'il peut contenir le token.
 
