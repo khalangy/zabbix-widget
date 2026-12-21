@@ -32,8 +32,36 @@ const TICK_SECS: u64 = 2;
 const APP_TITLE: &str = "zabbix-widget";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Lance comme une appli (menu, autostart) : une seule instance a la fois,
+    // un second lancement sort sans bruit.
+    let Some(_lock) = single_instance() else {
+        eprintln!("{APP_TITLE} est deja lance");
+        return Ok(());
+    };
     run_app()?;
     Ok(())
+}
+
+/// Verrou d'instance unique : fichier verrouille pendant toute la vie du
+/// processus (le systeme le libere meme apres un plantage). `None` si une autre
+/// instance le detient.
+fn single_instance() -> Option<std::fs::File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("zabbix-widget.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        // Verrou indisponible (systeme de fichiers exotique) : on lance quand meme.
+        Err(_) => Some(file),
+    }
 }
 
 // ============================ Backend Linux ============================
@@ -578,6 +606,8 @@ enum Message {
     MonitorSize(Option<iced::Size>),
     /// Bascule de phase du clignotement.
     Blink,
+    /// Ferme l'application.
+    Quit,
 }
 
 /// Joue le son d'alerte en tache detachee (pw-play, PipeWire). Echec silencieux.
@@ -772,6 +802,7 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             state.surface_h = h;
             Command::none()
         }
+        Message::Quit => iced::exit(),
         Message::Blink => {
             state.blink_on = !state.blink_on;
             Command::none()
@@ -1017,6 +1048,9 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
         mouse_area(text("⚙").size(14).color(color_muted())).on_press(Message::OpenSettings);
     let collapse_btn = mouse_area(text("▴ replier").size(12).color(color_muted()))
         .on_press(Message::ToggleCollapsed);
+    let quit_btn = mouse_area(text("✕").size(14).color(color_disaster()))
+        .on_press(Message::Quit)
+        .interaction(iced::mouse::Interaction::Pointer);
 
     // Zone de saisie pour deplacer le widget : poignee + titre + espace libre.
     let grip = text("⠿").size(14).color(color_muted());
@@ -1028,7 +1062,7 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     .on_press(Message::DragPress(false))
     .interaction(iced::mouse::Interaction::Grab);
 
-    let header = row![drag_zone, copied_tag, settings_btn, collapse_btn]
+    let header = row![drag_zone, copied_tag, settings_btn, collapse_btn, quit_btn]
     .spacing(10)
     .align_y(iced::Alignment::Center);
 

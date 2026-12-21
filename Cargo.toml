@@ -22,7 +22,9 @@ avec filtrage des problèmes fantômes, notification sonore et réglages intégr
 Nécessite un compositeur supportant wlr-layer-shell (COSMIC, Sway, Hyprland...)."""
 assets = [
     ["target/release/zabbix-widget", "usr/bin/", "755"],
-    ["packaging/zabbix-widget.service", "usr/lib/systemd/user/", "644"],
+    ["packaging/zabbix-widget.desktop", "usr/share/applications/zabbix-widget.desktop", "644"],
+    ["packaging/zabbix-widget-autostart.desktop", "etc/xdg/autostart/zabbix-widget.desktop", "644"],
+    ["packaging/zabbix-widget.svg", "usr/share/icons/hicolor/scalable/apps/zabbix-widget.svg", "644"],
     ["README.md", "usr/share/doc/zabbix-widget/README.md", "644"],
 ]
 
@@ -30,7 +32,9 @@ assets = [
 [package.metadata.generate-rpm]
 assets = [
     { source = "target/release/zabbix-widget", dest = "/usr/bin/zabbix-widget", mode = "755" },
-    { source = "packaging/zabbix-widget.service", dest = "/usr/lib/systemd/user/zabbix-widget.service", mode = "644" },
+    { source = "packaging/zabbix-widget.desktop", dest = "/usr/share/applications/zabbix-widget.desktop", mode = "644" },
+    { source = "packaging/zabbix-widget-autostart.desktop", dest = "/etc/xdg/autostart/zabbix-widget.desktop", mode = "644" },
+    { source = "packaging/zabbix-widget.svg", dest = "/usr/share/icons/hicolor/scalable/apps/zabbix-widget.svg", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/zabbix-widget/README.md", mode = "644", doc = true },
 ]
 

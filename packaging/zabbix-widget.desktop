@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Zabbix Widget
+Comment=Problèmes Zabbix actifs, toujours visibles
+Exec=zabbix-widget
+Icon=zabbix-widget
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=false

@@ -43,7 +43,7 @@ jobs:
       - name: Archive tar.gz (installation manuelle)
         run: |
           mkdir -p dist/zabbix-widget
-          cp target/release/zabbix-widget packaging/zabbix-widget.service README.md LICENSE dist/zabbix-widget/
+          cp target/release/zabbix-widget packaging/zabbix-widget.desktop packaging/zabbix-widget-autostart.desktop packaging/zabbix-widget.svg README.md LICENSE dist/zabbix-widget/
           tar -C dist -czf zabbix-widget-linux-x86_64.tar.gz zabbix-widget
       - uses: actions/upload-artifact@v4
         with:

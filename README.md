@@ -124,25 +124,27 @@ ignore_problems = [
 ]
 ```
 
-## Lancement automatique (Linux, systemd)
+## Lancement (Linux)
 
-Les paquets installent une unité systemd **utilisateur** :
+Les paquets installent une entrée de menu « Zabbix Widget » et une entrée
+d'autostart XDG (`/etc/xdg/autostart`) : le widget démarre avec la session
+(COSMIC, KDE, Sway avec `dex`...) et se lance aussi à la demande depuis le menu.
+Une seule instance tourne à la fois ; relancer l'appli pendant qu'elle tourne
+ne fait rien.
+
+Le bouton **✕** de l'en-tête (widget déplié) ferme l'application. Pour qu'elle
+ne démarre plus avec la session, supprimer l'entrée d'autostart de son
+utilisateur :
 
 ```bash
-systemctl --user enable --now zabbix-widget.service
-journalctl --user -u zabbix-widget -f
+mkdir -p ~/.config/autostart
+printf '[Desktop Entry]\nType=Application\nName=Zabbix Widget\nHidden=true\n' \
+  > ~/.config/autostart/zabbix-widget.desktop
 ```
 
-Pour passer les identifiants par l'environnement plutôt que par le fichier de
-config, créer `~/.config/zabbix-widget.env` (lu s'il existe) :
-
-```bash
-install -m 600 /dev/stdin ~/.config/zabbix-widget.env <<'EOF'
-ZABBIX_URL=https://zabbix.example.com
-ZABBIX_TOKEN=votre_token
-EOF
-systemctl --user restart zabbix-widget.service
-```
+Les identifiants se règlent dans la page ⚙ ou le fichier de configuration.
+`ZABBIX_URL` et `ZABBIX_TOKEN` restent prioritaires s'ils sont présents dans
+l'environnement de la session.
 
 Le son utilise `pw-play` (paquet `pipewire-utils` sous Fedora, `pipewire-bin`
 sous Debian/Ubuntu).
