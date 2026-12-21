@@ -1,0 +1,150 @@
+//! Configuration persistée du widget.
+//!
+//! Emplacement :
+//! - Windows : `%APPDATA%\zabbix-widget\config.toml`
+//! - Autres : `$XDG_CONFIG_HOME/zabbix-widget/config.toml`, sinon
+//!   `~/.config/zabbix-widget/config.toml`
+//!
+//! Source de vérité sur disque, lue au démarrage et réécrite par la page de
+//! réglages. En cas de fichier absent ou illisible, on repart des défauts.
+//!
+//! Identifiants Zabbix : les variables d'environnement `ZABBIX_URL` /
+//! `ZABBIX_TOKEN` sont prioritaires ; à défaut, on prend `zabbix_url` /
+//! `zabbix_token` de ce fichier.
+
+use serde::{Deserialize, Serialize};
+
+/// Son par défaut selon la plateforme.
+#[cfg(target_os = "linux")]
+const DEFAULT_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga";
+#[cfg(target_os = "windows")]
+const DEFAULT_SOUND: &str = r"C:\Windows\Media\Windows Notify System Generic.wav";
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+const DEFAULT_SOUND: &str = "/System/Library/Sounds/Glass.aiff";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// URL Zabbix (base ou endpoint api_jsonrpc.php). Écrasée par ZABBIX_URL.
+    pub zabbix_url: String,
+    /// Token API Zabbix. Écrasé par ZABBIX_TOKEN.
+    pub zabbix_token: String,
+    /// Intervalle de rafraîchissement effectif (secondes).
+    pub refresh_secs: u64,
+    /// Sévérité plancher : 4 = Haute, 5 = Désastre uniquement.
+    pub severity_min: u8,
+    /// Groupes d'hôtes interrogés (vide = tous ceux visibles par le token).
+    pub group_ids: Vec<String>,
+    /// Intitulés de problèmes à ignorer. Joker `*` ; sans joker, égalité stricte.
+    pub ignore_problems: Vec<String>,
+    /// Jouer un son à l'apparition d'un nouveau problème.
+    pub sound_enabled: bool,
+    /// Fichier son.
+    pub sound_file: String,
+    /// Taille de la surface repliée (largeur, hauteur).
+    pub collapsed_size: (u32, u32),
+    /// Taille de la surface dépliée (largeur, hauteur).
+    pub expanded_size: (u32, u32),
+    /// Marge (haut, droite, bas, gauche) de la surface (Linux uniquement).
+    pub margin: (i32, i32, i32, i32),
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            zabbix_url: String::new(),
+            zabbix_token: String::new(),
+            refresh_secs: 30,
+            severity_min: 4,
+            group_ids: Vec::new(),
+            ignore_problems: Vec::new(),
+            sound_enabled: true,
+            sound_file: DEFAULT_SOUND.to_string(),
+            collapsed_size: (168, 38),
+            expanded_size: (380, 560),
+            margin: (12, 12, 0, 0),
+        }
+    }
+}
+
+impl Config {
+    /// Dossier de config selon la plateforme.
+    fn dir() -> std::path::PathBuf {
+        #[cfg(target_os = "windows")]
+        {
+            let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+            std::path::PathBuf::from(base).join("zabbix-widget")
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let base = std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+                    std::path::PathBuf::from(home).join(".config")
+                });
+            base.join("zabbix-widget")
+        }
+    }
+
+    /// Chemin du fichier de config.
+    pub fn path() -> std::path::PathBuf {
+        Self::dir().join("config.toml")
+    }
+
+    /// Charge la config ; si le fichier manque, en écrit un avec les défauts.
+    pub fn load_or_create() -> Config {
+        let path = Self::path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
+                eprintln!("config illisible ({e}), défauts utilisés");
+                Config::default()
+            }),
+            Err(_) => {
+                let cfg = Config::default();
+                let _ = cfg.save();
+                cfg
+            }
+        }
+    }
+
+    /// Écrit la config sur disque (crée le dossier au besoin). Sous Unix, le
+    /// fichier est restreint à l'utilisateur (0600) car il peut contenir le token.
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    /// Sévérités à demander à l'API (plancher jusqu'à Désastre).
+    pub fn severities(&self) -> Vec<u8> {
+        (self.severity_min.min(5)..=5).collect()
+    }
+
+    /// URL effective : ZABBIX_URL si définie, sinon le fichier.
+    pub fn effective_url(&self) -> String {
+        std::env::var("ZABBIX_URL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.zabbix_url.clone())
+    }
+
+    /// Token effectif : ZABBIX_TOKEN si défini, sinon le fichier.
+    pub fn effective_token(&self) -> String {
+        std::env::var("ZABBIX_TOKEN")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.zabbix_token.clone())
+    }
+}

@@ -1,0 +1,700 @@
+//! Widget Zabbix always-on.
+//!
+//! Deux backends selon la plateforme :
+//! - Linux : surface wlr-layer-shell (COSMIC / wlroots), overlay sur tous les
+//!   workspaces, via `iced_layershell`.
+//! - Autres (Windows, macOS) : fenêtre iced classique sans décoration, toujours
+//!   au-dessus (`Level::AlwaysOnTop`). Pas d'overlay multi-bureaux.
+//!
+//! Le reste (état, logique, vue, API Zabbix, config) est partagé.
+
+// Windows release : pas de console noire a cote du widget.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod config;
+mod zabbix;
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use iced::widget::{
+    button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column,
+    Space,
+};
+use iced::{Color, Element, Length, Subscription, Task as Command, Theme};
+
+use config::Config;
+use zabbix::Problem;
+
+/// Cadence du tick interne ; permet un premier chargement quasi immediat.
+const TICK_SECS: u64 = 2;
+/// Nom applicatif (namespace layer-shell / titre fenetre).
+const APP_TITLE: &str = "zabbix-widget";
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    run_app()?;
+    Ok(())
+}
+
+// ============================ Backend Linux ============================
+
+#[cfg(target_os = "linux")]
+fn run_app() -> Result<(), Box<dyn std::error::Error>> {
+    use iced_layershell::application;
+    use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
+    use iced_layershell::settings::{LayerShellSettings, Settings};
+
+    let cfg = Config::load_or_create();
+    let collapsed_size = cfg.collapsed_size;
+    let margin = cfg.margin;
+
+    application(
+        move || State {
+            collapsed: true,
+            config: cfg.clone(),
+            ..State::default()
+        },
+        || APP_TITLE.to_string(),
+        update,
+        view,
+    )
+    .style(style)
+    .subscription(subscription)
+    .settings(Settings {
+        layer_settings: LayerShellSettings {
+            size: Some(collapsed_size),
+            exclusive_zone: 0,
+            anchor: Anchor::Top | Anchor::Right,
+            margin,
+            layer: Layer::Top,
+            // OnDemand : prend le clavier seulement au clic (saisie des reglages),
+            // sans voler le focus passivement.
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .run()?;
+    Ok(())
+}
+
+/// Mappe `Resize` vers l'action layer-shell ; tout le reste part dans `update`.
+#[cfg(target_os = "linux")]
+impl TryInto<iced_layershell::actions::LayerShellCustomActionWithId> for Message {
+    type Error = Self;
+    fn try_into(
+        self,
+    ) -> Result<iced_layershell::actions::LayerShellCustomActionWithId, Self::Error> {
+        use iced_layershell::actions::{LayerShellCustomAction, LayerShellCustomActionWithId};
+        match self {
+            Message::Resize(size) => Ok(LayerShellCustomActionWithId::new(
+                None,
+                LayerShellCustomAction::SizeChange(size),
+            )),
+            other => Err(other),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn subscription(_: &State) -> Subscription<Message> {
+    iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick)
+}
+
+/// Redimensionne la surface layer-shell (consomme par le TryInto ci-dessus).
+#[cfg(target_os = "linux")]
+fn resize_cmd(_state: &State, size: (u32, u32)) -> Command<Message> {
+    Command::done(Message::Resize(size))
+}
+
+// ========================== Backend non-Linux ==========================
+
+#[cfg(not(target_os = "linux"))]
+fn run_app() -> Result<(), Box<dyn std::error::Error>> {
+    use iced::window;
+
+    let cfg = Config::load_or_create();
+    let (w, h) = cfg.collapsed_size;
+
+    iced::application(
+        move || State {
+            collapsed: true,
+            config: cfg.clone(),
+            ..State::default()
+        },
+        update,
+        view,
+    )
+    .title(|_: &State| APP_TITLE.to_string())
+    .style(style)
+    .subscription(subscription)
+    .window(window::Settings {
+        size: iced::Size::new(w as f32, h as f32),
+        decorations: false,
+        transparent: true,
+        resizable: false,
+        level: window::Level::AlwaysOnTop,
+        ..Default::default()
+    })
+    .run()?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn subscription(_: &State) -> Subscription<Message> {
+    Subscription::batch([
+        iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick),
+        iced::window::open_events().map(Message::WindowOpened),
+    ])
+}
+
+/// Redimensionne la fenetre classique via son identifiant.
+#[cfg(not(target_os = "linux"))]
+fn resize_cmd(state: &State, size: (u32, u32)) -> Command<Message> {
+    match state.window_id {
+        Some(id) => iced::window::resize(id, iced::Size::new(size.0 as f32, size.1 as f32)),
+        None => Command::none(),
+    }
+}
+
+// ============================= Partagé =============================
+
+#[derive(Default)]
+struct State {
+    problems: Vec<Problem>,
+    error: Option<String>,
+    fetching: bool,
+    last_fetch: Option<Instant>,
+    collapsed: bool,
+    /// eventids connus au cycle precedent, pour detecter les nouveaux.
+    known: HashSet<String>,
+    /// true une fois le premier chargement reussi effectue (pas de son avant).
+    seeded: bool,
+    config: Config,
+    settings_open: bool,
+    draft: SettingsDraft,
+    /// Horodatage de la derniere copie (pour l'indicateur "copie").
+    copied_at: Option<Instant>,
+    /// Identifiant de la fenetre (backend non-Linux uniquement).
+    window_id: Option<iced::window::Id>,
+}
+
+/// Tampons d'edition de la page de reglages (chaines, validees a l'enregistrement).
+#[derive(Default, Clone)]
+struct SettingsDraft {
+    url: String,
+    token: String,
+    refresh: String,
+    groups: String,
+    include_high: bool,
+    sound_enabled: bool,
+    sound_file: String,
+}
+
+fn draft_from(cfg: &Config) -> SettingsDraft {
+    SettingsDraft {
+        url: cfg.zabbix_url.clone(),
+        token: cfg.zabbix_token.clone(),
+        refresh: cfg.refresh_secs.to_string(),
+        groups: cfg.group_ids.join(", "),
+        include_high: cfg.severity_min <= 4,
+        sound_enabled: cfg.sound_enabled,
+        sound_file: cfg.sound_file.clone(),
+    }
+}
+
+/// Valide le brouillon dans la config (ignore les champs invalides/vides).
+fn apply_draft(cfg: &mut Config, d: &SettingsDraft) {
+    cfg.zabbix_url = d.url.trim().to_string();
+    cfg.zabbix_token = d.token.trim().to_string();
+    if let Ok(r) = d.refresh.trim().parse::<u64>() {
+        if r > 0 {
+            cfg.refresh_secs = r;
+        }
+    }
+    // Vide = tous les groupes (choix explicite, donc on l'accepte).
+    cfg.group_ids = d
+        .groups
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    cfg.severity_min = if d.include_high { 4 } else { 5 };
+    cfg.sound_enabled = d.sound_enabled;
+    if !d.sound_file.trim().is_empty() {
+        cfg.sound_file = d.sound_file.trim().to_string();
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Tick,
+    Fetched(Result<Vec<Problem>, String>),
+    ToggleCollapsed,
+    OpenSettings,
+    CloseSettings,
+    SaveSettings,
+    DraftUrl(String),
+    DraftToken(String),
+    DraftRefresh(String),
+    DraftGroups(String),
+    DraftSoundFile(String),
+    DraftIncludeHigh(bool),
+    DraftSoundEnabled(bool),
+    CopyProblem(String),
+    /// Intention de redimensionnement (consommee par le backend Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Resize((u32, u32)),
+    /// Fenetre ouverte (backend non-Linux) : capture son identifiant.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    WindowOpened(iced::window::Id),
+}
+
+/// Joue le son d'alerte en tache detachee (pw-play, PipeWire). Echec silencieux.
+#[cfg(target_os = "linux")]
+fn play_alert(sound_file: &str) {
+    let _ = std::process::Command::new("pw-play")
+        .arg(sound_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// Son sur les plateformes non-Linux : lecture du fichier via rodio, sur un
+/// thread detache (le flux audio doit vivre jusqu'a la fin du son). Echec silencieux.
+#[cfg(not(target_os = "linux"))]
+fn play_alert(sound_file: &str) {
+    let path = sound_file.to_string();
+    std::thread::spawn(move || {
+        let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+            return;
+        };
+        let Ok(file) = std::fs::File::open(&path) else {
+            return;
+        };
+        let Ok(source) = rodio::Decoder::new(std::io::BufReader::new(file)) else {
+            return;
+        };
+        let Ok(sink) = rodio::Sink::try_new(&handle) else {
+            return;
+        };
+        sink.append(source);
+        sink.sleep_until_end();
+    });
+}
+
+fn update(state: &mut State, message: Message) -> Command<Message> {
+    match message {
+        Message::Tick => {
+            let due = state
+                .last_fetch
+                .map(|t| t.elapsed() >= Duration::from_secs(state.config.refresh_secs))
+                .unwrap_or(true);
+            if !state.fetching && due {
+                state.fetching = true;
+                let url = state.config.effective_url();
+                let token = state.config.effective_token();
+                let groups = state.config.group_ids.clone();
+                let severities = state.config.severities();
+                let ignore = state.config.ignore_problems.clone();
+                return Command::perform(
+                    zabbix::fetch(url, token, groups, severities, ignore),
+                    Message::Fetched,
+                );
+            }
+            Command::none()
+        }
+        Message::Fetched(result) => {
+            state.fetching = false;
+            state.last_fetch = Some(Instant::now());
+            match result {
+                Ok(problems) => {
+                    let current: HashSet<String> =
+                        problems.iter().map(|p| p.eventid.clone()).collect();
+                    if state.seeded && state.config.sound_enabled {
+                        let has_new = current.iter().any(|id| !state.known.contains(id));
+                        if has_new {
+                            play_alert(&state.config.sound_file);
+                        }
+                    }
+                    state.known = current;
+                    state.seeded = true;
+                    state.problems = problems;
+                    state.error = None;
+                }
+                Err(e) => state.error = Some(e),
+            }
+            Command::none()
+        }
+        Message::ToggleCollapsed => {
+            state.collapsed = !state.collapsed;
+            if state.collapsed {
+                state.settings_open = false;
+            }
+            let size = if state.collapsed {
+                state.config.collapsed_size
+            } else {
+                state.config.expanded_size
+            };
+            resize_cmd(state, size)
+        }
+        Message::OpenSettings => {
+            state.draft = draft_from(&state.config);
+            state.settings_open = true;
+            state.collapsed = false;
+            let size = state.config.expanded_size;
+            resize_cmd(state, size)
+        }
+        Message::CloseSettings => {
+            state.settings_open = false;
+            Command::none()
+        }
+        Message::SaveSettings => {
+            apply_draft(&mut state.config, &state.draft);
+            if let Err(e) = state.config.save() {
+                state.error = Some(format!("sauvegarde config : {e}"));
+            }
+            state.settings_open = false;
+            state.last_fetch = None; // force un refresh immediat
+            Command::none()
+        }
+        Message::DraftUrl(v) => {
+            state.draft.url = v;
+            Command::none()
+        }
+        Message::DraftToken(v) => {
+            state.draft.token = v;
+            Command::none()
+        }
+        Message::DraftRefresh(v) => {
+            state.draft.refresh = v;
+            Command::none()
+        }
+        Message::DraftGroups(v) => {
+            state.draft.groups = v;
+            Command::none()
+        }
+        Message::DraftSoundFile(v) => {
+            state.draft.sound_file = v;
+            Command::none()
+        }
+        Message::DraftIncludeHigh(b) => {
+            state.draft.include_high = b;
+            Command::none()
+        }
+        Message::DraftSoundEnabled(b) => {
+            state.draft.sound_enabled = b;
+            Command::none()
+        }
+        Message::CopyProblem(s) => {
+            state.copied_at = Some(Instant::now());
+            iced::clipboard::write(s)
+        }
+        Message::WindowOpened(id) => {
+            state.window_id = Some(id);
+            Command::none()
+        }
+        // Consomme par le backend Linux ; inerte ailleurs.
+        Message::Resize(_) => Command::none(),
+    }
+}
+
+fn view(state: &State) -> Element<'_, Message> {
+    if state.collapsed {
+        collapsed_view(state)
+    } else if state.settings_open {
+        settings_view(state)
+    } else {
+        expanded_view(state)
+    }
+}
+
+/// Page de reglages : edite le brouillon, enregistre dans le TOML.
+fn settings_view(state: &State) -> Element<'_, Message> {
+    let d = &state.draft;
+    let label_w = Length::Fixed(118.0);
+
+    let title = text("Réglages").size(16).color(mocha_text());
+
+    let url = row![
+        text("URL Zabbix").size(12).color(mocha_text()).width(label_w),
+        text_input("https://zabbix.exemple.com", &d.url)
+            .on_input(Message::DraftUrl)
+            .size(12),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    let token = row![
+        text("Token API").size(12).color(mocha_text()).width(label_w),
+        text_input("token", &d.token)
+            .on_input(Message::DraftToken)
+            .secure(true)
+            .size(12),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    // Signale quand l'environnement prend le pas sur les champs ci-dessus.
+    let env_override = std::env::var("ZABBIX_URL").is_ok_and(|s| !s.is_empty())
+        || std::env::var("ZABBIX_TOKEN").is_ok_and(|s| !s.is_empty());
+    let env_hint = if env_override {
+        text("ZABBIX_URL / ZABBIX_TOKEN définis dans l'environnement : prioritaires")
+            .size(10)
+            .color(mocha_peach())
+    } else {
+        text("").size(10)
+    };
+
+    let refresh = row![
+        text("Refresh (s)").size(12).color(mocha_text()).width(label_w),
+        text_input("30", &d.refresh)
+            .on_input(Message::DraftRefresh)
+            .size(12),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    let groups = row![
+        text("Groupes").size(12).color(mocha_text()).width(label_w),
+        text_input("ids séparés par virgules (vide = tous)", &d.groups)
+            .on_input(Message::DraftGroups)
+            .size(12),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    let severity = checkbox(d.include_high)
+        .label("Inclure sévérité Haute")
+        .on_toggle(Message::DraftIncludeHigh)
+        .size(16)
+        .text_size(12);
+
+    let sound = checkbox(d.sound_enabled)
+        .label("Son sur nouveau problème")
+        .on_toggle(Message::DraftSoundEnabled)
+        .size(16)
+        .text_size(12);
+
+    let sound_file = row![
+        text("Son").size(12).color(mocha_text()).width(label_w),
+        text_input("chemin .oga/.wav", &d.sound_file)
+            .on_input(Message::DraftSoundFile)
+            .size(12),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    let actions = row![
+        button(text("Enregistrer").size(12)).on_press(Message::SaveSettings),
+        button(text("Annuler").size(12)).on_press(Message::CloseSettings),
+    ]
+    .spacing(8);
+
+    let hint = text(format!("Fichier : {}", Config::path().display()))
+        .size(9)
+        .color(color_muted());
+
+    let col = column![
+        title, url, token, env_hint, refresh, groups, severity, sound, sound_file, actions,
+        hint
+    ]
+    .spacing(12)
+    .padding(14);
+
+    panel(scrollable(col))
+}
+
+/// Pastille repliee : compteur colore par la pire severite, clic pour deplier.
+fn collapsed_view(state: &State) -> Element<'_, Message> {
+    let count = state.problems.len();
+    let dot_color = worst_color(state);
+    let label = if state.error.is_some() {
+        "Zabbix · erreur".to_string()
+    } else {
+        format!("● Zabbix · {count}")
+    };
+
+    let content = container(text(label).size(14).color(dot_color))
+        .center_y(Length::Fill)
+        .padding([0, 14])
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    mouse_area(panel(content))
+        .on_press(Message::ToggleCollapsed)
+        .into()
+}
+
+/// Vue depliee : liste complete + boutons.
+fn expanded_view(state: &State) -> Element<'_, Message> {
+    let count = state.problems.len();
+    let title = text(format!("Zabbix · {count} problème(s)"))
+        .size(16)
+        .color(mocha_text());
+
+    let copied = copied_recently(state);
+    let copied_tag = if copied {
+        text("✓ copié").size(11).color(mocha_green())
+    } else {
+        text("").size(11)
+    };
+
+    let settings_btn =
+        mouse_area(text("⚙").size(14).color(color_muted())).on_press(Message::OpenSettings);
+    let collapse_btn = mouse_area(text("▴ replier").size(12).color(color_muted()))
+        .on_press(Message::ToggleCollapsed);
+
+    let header = row![
+        title,
+        Space::new().width(Length::Fill),
+        copied_tag,
+        settings_btn,
+        collapse_btn
+    ]
+    .spacing(10)
+    .align_y(iced::Alignment::Center);
+
+    let mut col = Column::new().spacing(8).padding(14).push(header);
+
+    if let Some(err) = &state.error {
+        col = col.push(text(format!("⚠ {err}")).size(12).color(color_disaster()));
+    } else if count == 0 {
+        col = col.push(text("Aucun problème actif").size(13).color(color_muted()));
+    }
+
+    for p in &state.problems {
+        col = col.push(problem_row(p));
+    }
+
+    panel(scrollable(col))
+}
+
+/// Une copie a-t-elle eu lieu dans les 2 dernieres secondes ?
+fn copied_recently(state: &State) -> bool {
+    state
+        .copied_at
+        .map(|t| t.elapsed() < Duration::from_secs(2))
+        .unwrap_or(false)
+}
+
+/// Couleur de la pire severite presente (ou vert si aucune).
+fn worst_color(state: &State) -> Color {
+    if state.error.is_some() {
+        return color_disaster();
+    }
+    match state.problems.iter().map(|p| p.severity).max() {
+        Some(sev) => severity_color(sev),
+        None => mocha_green(),
+    }
+}
+
+/// Ligne cliquable : un clic copie "hôte · intitulé" dans le presse-papier.
+fn problem_row(p: &Problem) -> Element<'_, Message> {
+    let sev_color = severity_color(p.severity);
+    let head = text(format!("{} · {}", severity_label(p.severity), p.host))
+        .size(13)
+        .color(sev_color);
+    let name = text(p.name.clone()).size(12).color(mocha_text());
+    let age = text(format!("depuis {}", human_age(p.clock)))
+        .size(10)
+        .color(color_muted());
+
+    let inner = container(column![head, name, age].spacing(2))
+        .padding(8)
+        .width(Length::Fill);
+
+    mouse_area(inner)
+        .on_press(Message::CopyProblem(format!("{} · {}", p.host, p.name)))
+        .into()
+}
+
+fn severity_label(sev: u8) -> &'static str {
+    match sev {
+        5 => "DÉSASTRE",
+        4 => "HAUTE",
+        3 => "MOYENNE",
+        2 => "AVERT.",
+        _ => "INFO",
+    }
+}
+
+fn severity_color(sev: u8) -> Color {
+    match sev {
+        5 => color_disaster(),
+        4 => mocha_peach(),
+        _ => mocha_yellow(),
+    }
+}
+
+// ---- Palette Catppuccin Mocha ----
+
+fn mocha_base() -> Color {
+    Color::from_rgb8(0x1e, 0x1e, 0x2e)
+}
+fn mocha_text() -> Color {
+    Color::from_rgb8(0xcd, 0xd6, 0xf4)
+}
+fn mocha_peach() -> Color {
+    Color::from_rgb8(0xfa, 0xb3, 0x87)
+}
+fn mocha_yellow() -> Color {
+    Color::from_rgb8(0xf9, 0xe2, 0xaf)
+}
+fn mocha_green() -> Color {
+    Color::from_rgb8(0xa6, 0xe3, 0xa1)
+}
+fn color_disaster() -> Color {
+    Color::from_rgb8(0xf3, 0x8b, 0xa8)
+}
+fn color_muted() -> Color {
+    Color::from_rgb8(0xa6, 0xad, 0xc8)
+}
+
+/// Rendu lisible d'une anciennete a partir d'un timestamp Unix (secondes).
+fn human_age(clock: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(clock);
+    let mut secs = (now - clock).max(0);
+    let days = secs / 86_400;
+    secs %= 86_400;
+    let hours = secs / 3_600;
+    secs %= 3_600;
+    let mins = secs / 60;
+
+    if days > 0 {
+        format!("{days}j {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m")
+    }
+}
+
+/// Surface transparente : les coins arrondis du panneau laissent voir derriere.
+fn style(_state: &State, _theme: &Theme) -> iced::theme::Style {
+    iced::theme::Style {
+        background_color: Color::TRANSPARENT,
+        text_color: mocha_text(),
+    }
+}
+
+/// Enveloppe le contenu dans un panneau Mocha a coins arrondis.
+fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme| container::Style {
+            background: Some(mocha_base().into()),
+            border: iced::Border {
+                radius: 14.0.into(),
+                ..Default::default()
+            },
+            text_color: Some(mocha_text()),
+            ..Default::default()
+        })
+        .into()
+}

@@ -1,0 +1,166 @@
+# zabbix-widget
+
+Widget « toujours visible » listant les problèmes Zabbix actifs, écrit en Rust
+avec [iced](https://iced.rs).
+
+- **Linux** : overlay [wlr-layer-shell](https://wayland.app/protocols/wlr-layer-shell-unstable-v1),
+  visible sur tous les espaces de travail, au-dessus des fenêtres, sans réserver
+  d'espace écran. Nécessite un compositeur compatible (COSMIC, Sway, Hyprland,
+  river, niri...). **Ne fonctionne pas sous GNOME** (Mutter n'implémente pas
+  layer-shell).
+- **Windows** : fenêtre sans bordure toujours au premier plan. Pas d'affichage
+  sur tous les bureaux virtuels.
+
+## Fonctionnalités
+
+- Pastille repliée (`● Zabbix · N`, colorée selon la pire sévérité), clic pour
+  déplier la liste complète.
+- Filtrage des problèmes « fantômes » que l'interface Zabbix masque mais que
+  l'API renvoie : trigger désactivé, hôte désactivé, item désactivé, dépendance
+  en problème. Problèmes acquittés et supprimés (maintenance) exclus.
+- Motifs d'intitulés à ignorer (`ignore_problems`).
+- Son à l'apparition d'un **nouveau** problème (pas au démarrage).
+- Clic sur un problème : copie `hôte · intitulé` dans le presse-papier.
+- Page de réglages intégrée (⚙), persistée dans un fichier TOML.
+- Thème Catppuccin Mocha, coins arrondis.
+
+Compatible Zabbix ≥ 6.0 (authentification par token API, en-tête `Bearer`).
+
+## Installation
+
+Les paquets sont publiés dans les [Releases](../../releases).
+
+### Fedora
+
+```bash
+sudo dnf install ./zabbix-widget-*.x86_64.rpm
+```
+
+### Debian / Ubuntu
+
+```bash
+sudo apt install ./zabbix-widget_*_amd64.deb
+```
+
+### Windows
+
+Décompresser `zabbix-widget-windows-x86_64.zip` et lancer `zabbix-widget.exe`.
+Le binaire n'est pas signé : SmartScreen affichera un avertissement au premier
+lancement. Démarrage automatique : placer un raccourci dans `shell:startup`
+(Win+R, `shell:startup`).
+
+## Configuration
+
+Au premier lancement, un fichier de configuration est créé :
+
+| Plateforme | Emplacement |
+|---|---|
+| Linux | `$XDG_CONFIG_HOME/zabbix-widget/config.toml` (par défaut `~/.config/...`) |
+| Windows | `%APPDATA%\zabbix-widget\config.toml` |
+
+La plupart des réglages sont modifiables depuis la page ⚙ du widget.
+
+| Clé | Rôle | Défaut |
+|---|---|---|
+| `zabbix_url` | URL de base Zabbix ou endpoint `api_jsonrpc.php` | vide |
+| `zabbix_token` | token API Zabbix | vide |
+| `refresh_secs` | intervalle de rafraîchissement (s) | `30` |
+| `severity_min` | sévérité plancher : `4` = Haute, `5` = Désastre seul | `4` |
+| `group_ids` | identifiants de groupes d'hôtes (vide = tous) | `[]` |
+| `ignore_problems` | intitulés à ignorer, joker `*` | `[]` |
+| `sound_enabled` | son sur nouveau problème | `true` |
+| `sound_file` | fichier son | son système |
+| `collapsed_size` / `expanded_size` | tailles replié / déplié | `[168, 38]` / `[380, 560]` |
+| `margin` | marge haut, droite, bas, gauche (Linux) | `[12, 12, 0, 0]` |
+
+Sous Unix, le fichier est écrit en mode `0600` puisqu'il peut contenir le token.
+
+### Variables d'environnement
+
+`ZABBIX_URL` et `ZABBIX_TOKEN`, si définies, **priment** sur le fichier. Pratique
+pour garder le token hors du fichier de configuration.
+
+### Motifs `ignore_problems`
+
+Le joker `*` remplace toute suite de caractères. **Sans joker, la
+correspondance est exacte**, ce qui permet de cibler un intitulé précis sans
+masquer ses variantes plus longues.
+
+```toml
+ignore_problems = [
+    "Datastore *: espace libre < *",
+    "La machine doit être redémarrée (mise à jour de sécurité)",
+]
+```
+
+## Lancement automatique (Linux, systemd)
+
+Les paquets installent une unité systemd **utilisateur** :
+
+```bash
+systemctl --user enable --now zabbix-widget.service
+journalctl --user -u zabbix-widget -f
+```
+
+Pour passer les identifiants par l'environnement plutôt que par le fichier de
+config, créer `~/.config/zabbix-widget.env` (lu s'il existe) :
+
+```bash
+install -m 600 /dev/stdin ~/.config/zabbix-widget.env <<'EOF'
+ZABBIX_URL=https://zabbix.example.com
+ZABBIX_TOKEN=votre_token
+EOF
+systemctl --user restart zabbix-widget.service
+```
+
+Le son utilise `pw-play` (paquet `pipewire-utils` sous Fedora, `pipewire-bin`
+sous Debian/Ubuntu).
+
+## Compilation depuis les sources
+
+```bash
+cargo build --release
+cargo test --release
+```
+
+Compilation croisée Windows depuis Linux (MinGW requis) :
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Paquets :
+
+```bash
+cargo install cargo-deb cargo-generate-rpm
+cargo deb            # target/debian/*.deb
+cargo generate-rpm   # target/generate-rpm/*.rpm
+```
+
+Note de portabilité : un binaire Linux exige la version de glibc du système où
+il a été compilé. La CI compile sur Ubuntu 22.04 (glibc 2.35) pour que les
+paquets fonctionnent sur Debian 12+, Ubuntu 22.04+ et les Fedora récentes.
+
+## Publier une version
+
+1. Mettre à jour `version` dans `Cargo.toml`.
+2. `git tag v<version> && git push --tags`
+3. La CI construit le `.deb`, le `.rpm`, l'archive Linux et le `.zip` Windows,
+   puis les attache à une Release GitHub.
+
+## Note technique : patch de `winit-core`
+
+`iced_layershell` 0.19 contient un `match` non exhaustif sur l'enum
+`NativeKeyCode` de `winit-core` 0.31 (bêta), qui est devenu `non_exhaustive` et
+a gagné une variante `Ohos` (OpenHarmony). En l'état, `iced_layershell` ne
+compile contre aucune version publiée de `winit-core`.
+
+Contournement : `vendor/winit-core/` est une copie de `winit-core`
+0.31.0-beta.4 dont la variante `Ohos` a été retirée de `NativeKeyCode`,
+injectée via `[patch.crates-io]` dans `Cargo.toml`. Sans effet hors Linux. À
+supprimer dès que `iced_layershell` gère cette variante.
+
+## Licence
+
+MIT

@@ -1,0 +1,92 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dépendances de build (défensif, tout est chargé en dlopen)
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev
+      - run: cargo test --release --locked
+
+  # Un seul binaire Linux, compilé sur ubuntu-22.04 (glibc 2.35) pour rester
+  # portable : Debian 12+, Ubuntu 22.04+, Fedora récentes. Le .deb et le .rpm
+  # sont générés à partir de ce même binaire.
+  linux:
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dépendances de build
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev
+      - run: cargo build --release --locked
+      - run: cargo install --locked cargo-deb cargo-generate-rpm
+      - run: cargo deb --no-build
+      - run: cargo generate-rpm
+      - name: Archive tar.gz (installation manuelle)
+        run: |
+          mkdir -p dist/zabbix-widget
+          cp target/release/zabbix-widget packaging/zabbix-widget.service README.md LICENSE dist/zabbix-widget/
+          tar -C dist -czf zabbix-widget-linux-x86_64.tar.gz zabbix-widget
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            target/debian/*.deb
+            target/generate-rpm/*.rpm
+            zabbix-widget-linux-x86_64.tar.gz
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Archive zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/zabbix-widget.exe, README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath zabbix-widget-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: zabbix-widget-windows-x86_64.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -R dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/**/*.deb
+            dist/**/*.rpm
+            dist/**/*.tar.gz
+            dist/**/*.zip
+          generate_release_notes: true

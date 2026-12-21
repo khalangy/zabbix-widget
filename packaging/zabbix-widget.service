@@ -1,0 +1,18 @@
+[Unit]
+Description=Zabbix widget (overlay layer-shell)
+After=graphical-session.target
+PartOf=graphical-session.target
+# Compositeur sans wlr-layer-shell (ex. GNOME) : on abandonne au lieu de boucler.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Optionnel : ZABBIX_URL / ZABBIX_TOKEN. Sinon, réglages in-app (config.toml).
+EnvironmentFile=-%h/.config/zabbix-widget.env
+ExecStart=/usr/bin/zabbix-widget
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
