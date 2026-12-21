@@ -41,6 +41,16 @@ impl Corner {
     }
 }
 
+/// Thème visuel : suit le système par défaut, ou imposé.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeChoice {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -48,6 +58,8 @@ pub struct Config {
     pub zabbix_url: String,
     /// Token API Zabbix. Écrasé par ZABBIX_TOKEN.
     pub zabbix_token: String,
+    /// Thème : `auto` (suit le système), `light` ou `dark`.
+    pub theme: ThemeChoice,
     /// Intervalle de rafraîchissement effectif (secondes).
     pub refresh_secs: u64,
     /// Sévérités affichées : 0 = Non classé, 1 = Information, 2 = Avertissement,
@@ -95,6 +107,7 @@ impl Default for Config {
         Config {
             zabbix_url: String::new(),
             zabbix_token: String::new(),
+            theme: ThemeChoice::Auto,
             refresh_secs: 30,
             severities: vec![4, 5],
             severity_min: None,

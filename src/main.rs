@@ -87,11 +87,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let exclusive_zone = if cfg.ignore_exclusive_zones { -1 } else { 0 };
 
     application(
-        move || State {
-            collapsed: true,
-            config: cfg.clone(),
-            ..State::default()
-        },
+        move || initial_state(cfg.clone()),
         || APP_TITLE.to_string(),
         update,
         view,
@@ -254,11 +250,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     iced::application(
-        move || State {
-            collapsed: true,
-            config: cfg.clone(),
-            ..State::default()
-        },
+        move || initial_state(cfg.clone()),
         update,
         view,
     )
@@ -350,6 +342,20 @@ fn drag_drop(_state: &mut State, _d: Drag) -> Command<Message> {
 
 // ============================= Partagé =============================
 
+/// Etat de depart : palette fixee d'emblee quand le choix est explicite (le
+/// mode du systeme, lui, est demande au premier tick).
+fn initial_state(config: Config) -> State {
+    DARK.store(
+        resolve_dark(config.theme, iced::theme::Mode::None),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    State {
+        collapsed: true,
+        config,
+        ..State::default()
+    }
+}
+
 #[derive(Default)]
 struct State {
     problems: Vec<Problem>,
@@ -374,6 +380,10 @@ struct State {
     drag: Option<Drag>,
     /// Position de fenetre modifiee, a enregistrer (hors Linux, anti-rafale).
     position_dirty_at: Option<Instant>,
+    /// Le mode du systeme a deja ete demande (l'etat initial n'est pas diffuse).
+    theme_asked: bool,
+    /// Dernier mode clair/sombre annonce par le systeme.
+    system_mode: iced::theme::Mode,
     /// Nouveaux problemes apparus pendant que le widget etait replie, pas
     /// encore vus : la pastille clignote tant que l'ensemble n'est pas vide.
     unseen: HashSet<String>,
@@ -407,6 +417,7 @@ fn common_subscriptions(state: &State) -> Vec<Subscription<Message>> {
     let mut subs = vec![
         iced::time::every(Duration::from_secs(TICK_SECS)).map(|_| Message::Tick),
         iced::event::listen_with(pointer_events),
+        iced::system::theme_changes().map(Message::SystemTheme),
     ];
     if state.collapsed && !state.unseen.is_empty() {
         subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Blink));
@@ -619,6 +630,8 @@ enum Message {
     Blink,
     /// Ferme l'application.
     Quit,
+    /// Mode clair/sombre annonce par le systeme.
+    SystemTheme(iced::theme::Mode),
 }
 
 /// Joue le son d'alerte en tache detachee (pw-play, PipeWire). Echec silencieux.
@@ -666,6 +679,11 @@ fn update(state: &mut State, message: Message) -> Command<Message> {
 fn handle(state: &mut State, message: Message) -> Command<Message> {
     match message {
         Message::Tick => {
+            // Le systeme n'annonce que les changements : on demande l'etat actuel.
+            if !state.theme_asked {
+                state.theme_asked = true;
+                return iced::system::theme().map(Message::SystemTheme);
+            }
             // Position de fenetre stabilisee depuis 1 s : on l'enregistre.
             if let Some(t) = state.position_dirty_at {
                 if t.elapsed() >= Duration::from_secs(1) {
@@ -814,6 +832,15 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             Command::none()
         }
         Message::Quit => iced::exit(),
+        Message::SystemTheme(mode) => {
+            eprintln!("theme systeme : {mode:?}");
+            state.system_mode = mode;
+            DARK.store(
+                resolve_dark(state.config.theme, mode),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            Command::none()
+        }
         Message::Blink => {
             state.blink_on = !state.blink_on;
             Command::none()
@@ -894,10 +921,10 @@ fn settings_view(state: &State) -> Element<'_, Message> {
     let d = &state.draft;
     let label_w = Length::Fixed(118.0);
 
-    let title = text("Réglages").size(16).color(mocha_text());
+    let title = text("Réglages").size(16).color(pal_text());
 
     let url = row![
-        text("URL Zabbix").size(12).color(mocha_text()).width(label_w),
+        text("URL Zabbix").size(12).color(pal_text()).width(label_w),
         text_input("https://zabbix.exemple.com", &d.url)
             .on_input(Message::DraftUrl)
             .size(12),
@@ -906,7 +933,7 @@ fn settings_view(state: &State) -> Element<'_, Message> {
     .align_y(iced::Alignment::Center);
 
     let token = row![
-        text("Token API").size(12).color(mocha_text()).width(label_w),
+        text("Token API").size(12).color(pal_text()).width(label_w),
         text_input("token", &d.token)
             .on_input(Message::DraftToken)
             .secure(true)
@@ -921,13 +948,13 @@ fn settings_view(state: &State) -> Element<'_, Message> {
     let env_hint = if env_override {
         text("ZABBIX_URL / ZABBIX_TOKEN définis dans l'environnement : prioritaires")
             .size(10)
-            .color(mocha_peach())
+            .color(pal_peach())
     } else {
         text("").size(10)
     };
 
     let refresh = row![
-        text("Refresh (s)").size(12).color(mocha_text()).width(label_w),
+        text("Refresh (s)").size(12).color(pal_text()).width(label_w),
         text_input("30", &d.refresh)
             .on_input(Message::DraftRefresh)
             .size(12),
@@ -936,7 +963,7 @@ fn settings_view(state: &State) -> Element<'_, Message> {
     .align_y(iced::Alignment::Center);
 
     let groups = row![
-        text("Groupes").size(12).color(mocha_text()).width(label_w),
+        text("Groupes").size(12).color(pal_text()).width(label_w),
         text_input("noms (ou ids), virgules, * accepté (vide = tous)", &d.groups)
             .on_input(Message::DraftGroups)
             .size(12),
@@ -952,7 +979,7 @@ fn settings_view(state: &State) -> Element<'_, Message> {
             .text_size(12)
     };
     let severity = column![
-        text("Sévérités affichées").size(12).color(mocha_text()),
+        text("Sévérités affichées").size(12).color(pal_text()),
         row![sev_box(5), sev_box(4), sev_box(3)].spacing(14),
         row![sev_box(2), sev_box(1), sev_box(0)].spacing(14),
     ]
@@ -965,7 +992,7 @@ fn settings_view(state: &State) -> Element<'_, Message> {
         .text_size(12);
 
     let sound_file = row![
-        text("Son").size(12).color(mocha_text()).width(label_w),
+        text("Son").size(12).color(pal_text()).width(label_w),
         text_input("chemin .oga/.wav", &d.sound_file)
             .on_input(Message::DraftSoundFile)
             .size(12),
@@ -998,11 +1025,11 @@ fn collapsed_view(state: &State) -> Element<'_, Message> {
     let count = state.problems.len();
     // Clignotement : fond a la couleur de la pire nouvelle alerte, texte sombre.
     let (bg, dot_color) = if state.blink_on && !state.unseen.is_empty() {
-        (worst_unseen_color(state), mocha_base())
+        (worst_unseen_color(state), pal_base())
     } else {
-        (mocha_base(), worst_color(state))
+        (pal_base(), worst_color(state))
     };
-    let muted = if bg == mocha_base() { color_muted() } else { mocha_base() };
+    let muted = if bg == pal_base() { color_muted() } else { pal_base() };
     let content: Element<'_, Message> = if state.config.vertical {
         // Pastille etroite pour un bord d'ecran : point, compteur, legende.
         let (mark, value) = if dragging(state) {
@@ -1054,11 +1081,11 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     } else {
         format!("Zabbix · {count} problème(s)")
     };
-    let title = text(title_text).size(16).color(mocha_text());
+    let title = text(title_text).size(16).color(pal_text());
 
     let copied = copied_recently(state);
     let copied_tag = if copied {
-        text("✓ copié").size(11).color(mocha_green())
+        text("✓ copié").size(11).color(pal_green())
     } else {
         text("").size(11)
     };
@@ -1138,7 +1165,7 @@ fn worst_color(state: &State) -> Color {
     }
     match state.problems.iter().map(|p| p.severity).max() {
         Some(sev) => severity_color(sev),
-        None => mocha_green(),
+        None => pal_green(),
     }
 }
 
@@ -1151,7 +1178,7 @@ fn worst_unseen_color(state: &State) -> Color {
         .map(|p| p.severity)
         .max()
         .map(severity_color)
-        .unwrap_or_else(mocha_peach)
+        .unwrap_or_else(pal_peach)
 }
 
 /// Ligne cliquable : un clic copie "hôte · intitulé" dans le presse-papier.
@@ -1160,7 +1187,7 @@ fn problem_row(p: &Problem) -> Element<'_, Message> {
     let head = text(format!("{} · {}", severity_label(p.severity), p.host))
         .size(13)
         .color(sev_color);
-    let name = text(p.name.clone()).size(12).color(mocha_text());
+    let name = text(p.name.clone()).size(12).color(pal_text());
     let age = text(format!("depuis {}", human_age(p.clock)))
         .size(10)
         .color(color_muted());
@@ -1200,36 +1227,66 @@ fn severity_name(sev: u8) -> &'static str {
 fn severity_color(sev: u8) -> Color {
     match sev {
         5 => color_disaster(),
-        4 => mocha_peach(),
-        3 => mocha_yellow(),
-        2 => Color::from_rgb8(0x94, 0xe2, 0xd5),
-        1 => Color::from_rgb8(0x89, 0xb4, 0xfa),
+        4 => pal_peach(),
+        3 => pal_yellow(),
+        2 => pal_teal(),
+        1 => pal_blue(),
         _ => color_muted(),
     }
 }
 
-// ---- Palette Catppuccin Mocha ----
+// ---- Palettes Catppuccin : Mocha (sombre) et Latte (clair) ----
 
-fn mocha_base() -> Color {
-    Color::from_rgb8(0x1e, 0x1e, 0x2e)
+/// Palette active, lue a chaque dessin. Un booleen global suffit : il n'y a
+/// qu'une fenetre et le changement de theme declenche toujours un redessin.
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn is_dark() -> bool {
+    DARK.load(std::sync::atomic::Ordering::Relaxed)
 }
-fn mocha_text() -> Color {
-    Color::from_rgb8(0xcd, 0xd6, 0xf4)
+
+/// Choisit une couleur selon la palette active : (sombre, clair).
+fn pick(dark: (u8, u8, u8), light: (u8, u8, u8)) -> Color {
+    let (r, g, b) = if is_dark() { dark } else { light };
+    Color::from_rgb8(r, g, b)
 }
-fn mocha_peach() -> Color {
-    Color::from_rgb8(0xfa, 0xb3, 0x87)
+
+/// Le theme est-il sombre, selon le choix de la config et le mode du systeme ?
+/// Sans preference systeme (`Mode::None`), on garde le sombre d'origine.
+fn resolve_dark(choice: config::ThemeChoice, system: iced::theme::Mode) -> bool {
+    match choice {
+        config::ThemeChoice::Dark => true,
+        config::ThemeChoice::Light => false,
+        config::ThemeChoice::Auto => system != iced::theme::Mode::Light,
+    }
 }
-fn mocha_yellow() -> Color {
-    Color::from_rgb8(0xf9, 0xe2, 0xaf)
+
+fn pal_base() -> Color {
+    pick((0x1e, 0x1e, 0x2e), (0xef, 0xf1, 0xf5))
 }
-fn mocha_green() -> Color {
-    Color::from_rgb8(0xa6, 0xe3, 0xa1)
+fn pal_text() -> Color {
+    pick((0xcd, 0xd6, 0xf4), (0x4c, 0x4f, 0x69))
+}
+fn pal_peach() -> Color {
+    pick((0xfa, 0xb3, 0x87), (0xfe, 0x64, 0x0b))
+}
+fn pal_yellow() -> Color {
+    pick((0xf9, 0xe2, 0xaf), (0xdf, 0x8e, 0x1d))
+}
+fn pal_green() -> Color {
+    pick((0xa6, 0xe3, 0xa1), (0x40, 0xa0, 0x2b))
+}
+fn pal_teal() -> Color {
+    pick((0x94, 0xe2, 0xd5), (0x17, 0x92, 0x99))
+}
+fn pal_blue() -> Color {
+    pick((0x89, 0xb4, 0xfa), (0x1e, 0x66, 0xf5))
 }
 fn color_disaster() -> Color {
-    Color::from_rgb8(0xf3, 0x8b, 0xa8)
+    pick((0xf3, 0x8b, 0xa8), (0xd2, 0x0f, 0x39))
 }
 fn color_muted() -> Color {
-    Color::from_rgb8(0xa6, 0xad, 0xc8)
+    pick((0xa6, 0xad, 0xc8), (0x6c, 0x6f, 0x85))
 }
 
 /// Rendu lisible d'une anciennete a partir d'un timestamp Unix (secondes).
@@ -1258,13 +1315,13 @@ fn human_age(clock: i64) -> String {
 fn style(_state: &State, _theme: &Theme) -> iced::theme::Style {
     iced::theme::Style {
         background_color: Color::TRANSPARENT,
-        text_color: mocha_text(),
+        text_color: pal_text(),
     }
 }
 
 /// Enveloppe le contenu dans un panneau Mocha a coins arrondis.
 fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    panel_bg(content, mocha_base())
+    panel_bg(content, pal_base())
 }
 
 /// Panneau arrondi avec un fond donne (clignotement de la pastille).
@@ -1278,7 +1335,7 @@ fn panel_bg<'a>(content: impl Into<Element<'a, Message>>, bg: Color) -> Element<
                 radius: 14.0.into(),
                 ..Default::default()
             },
-            text_color: Some(mocha_text()),
+            text_color: Some(pal_text()),
             ..Default::default()
         })
         .into()
@@ -1288,6 +1345,18 @@ fn panel_bg<'a>(content: impl Into<Element<'a, Message>>, bg: Color) -> Element<
 mod tests {
     use super::*;
     use config::Corner;
+
+    #[test]
+    fn theme_follows_system_unless_forced() {
+        use config::ThemeChoice::*;
+        use iced::theme::Mode;
+        assert!(!resolve_dark(Auto, Mode::Light));
+        assert!(resolve_dark(Auto, Mode::Dark));
+        // Sans preference systeme : sombre, comme avant.
+        assert!(resolve_dark(Auto, Mode::None));
+        assert!(resolve_dark(Dark, Mode::Light));
+        assert!(!resolve_dark(Light, Mode::Dark));
+    }
 
     #[test]
     fn drop_follows_anchor_side() {

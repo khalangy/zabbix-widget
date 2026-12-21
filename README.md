@@ -28,7 +28,8 @@ avec [iced](https://iced.rs).
 - Glisser-déposer pour le déplacer (le clic simple déplie).
 - Clic sur un problème : copie `hôte · intitulé` dans le presse-papier.
 - Page de réglages intégrée (⚙), persistée dans un fichier TOML.
-- Thème Catppuccin Mocha, coins arrondis.
+- Thème Catppuccin Mocha (sombre) ou Latte (clair), qui suit la préférence du
+  système et change en direct ; coins arrondis.
 
 Compatible Zabbix ≥ 6.0 (authentification par token API, en-tête `Bearer`).
 
@@ -70,6 +71,7 @@ La plupart des réglages sont modifiables depuis la page ⚙ du widget.
 |---|---|---|
 | `zabbix_url` | URL de base Zabbix ou endpoint `api_jsonrpc.php` | vide |
 | `zabbix_token` | token API Zabbix | vide |
+| `theme` | `auto` (suit le système), `light` ou `dark` | `auto` |
 | `refresh_secs` | intervalle de rafraîchissement (s) | `30` |
 | `severities` | sévérités affichées : `0` Non classé, `1` Information, `2` Avertissement, `3` Moyenne, `4` Haute, `5` Désastre | `[4, 5]` |
 | `groups` | groupes d'hôtes **par nom** (joker `*` accepté, ex. `"ENV_*"`) ou par identifiant ; vide = tous | `[]` |
