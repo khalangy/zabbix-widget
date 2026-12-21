@@ -72,6 +72,25 @@ La plupart des réglages sont modifiables depuis la page ⚙ du widget.
 | `sound_file` | fichier son | son système |
 | `collapsed_size` / `expanded_size` | tailles replié / déplié | `[168, 38]` / `[380, 560]` |
 | `margin` | marge haut, droite, bas, gauche (Linux) | `[12, 12, 0, 0]` |
+| `anchor` | coin d'accroche (Linux) : `top-right`, `top-left`, `bottom-right`, `bottom-left` | `top-right` |
+| `ignore_exclusive_zones` | ignorer les zones réservées des panneaux/docks (Linux) | `false` |
+| `vertical` | pastille repliée verticale, pour un bord d'écran | `false` |
+
+### Exemple : au-dessus d'un dock vertical à gauche
+
+Un dock réserve toute la bande de son bord : sans `ignore_exclusive_zones`, le
+widget serait repoussé à côté du dock. Avec, les marges partent du bord réel de
+l'écran, la marge haute doit donc dégager le panneau supérieur.
+
+```toml
+anchor = "top-left"
+ignore_exclusive_zones = true
+vertical = true
+collapsed_size = [44, 96]
+margin = [44, 0, 0, 6]   # haut, droite, bas, gauche
+```
+
+Le glisser-déposer ajuste ensuite la position finement.
 
 Sous Unix, le fichier est écrit en mode `0600` puisqu'il peut contenir le token.
 

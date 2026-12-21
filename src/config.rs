@@ -22,6 +22,26 @@ const DEFAULT_SOUND: &str = r"C:\Windows\Media\Windows Notify System Generic.wav
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const DEFAULT_SOUND: &str = "/System/Library/Sounds/Glass.aiff";
 
+/// Coin de l'écran auquel la surface est accrochée (Linux).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    #[default]
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+}
+
+impl Corner {
+    pub fn is_left(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::BottomLeft)
+    }
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Corner::BottomLeft | Corner::BottomRight)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -46,8 +66,19 @@ pub struct Config {
     /// Taille de la surface dépliée (largeur, hauteur).
     pub expanded_size: (u32, u32),
     /// Marge (haut, droite, bas, gauche) de la surface (Linux uniquement).
-    /// Mise à jour par glisser-déposer.
+    /// Mise à jour par glisser-déposer. Seules les marges des bords du coin
+    /// d'accroche comptent.
     pub margin: (i32, i32, i32, i32),
+    /// Coin d'accroche (Linux) : top-right, top-left, bottom-right, bottom-left.
+    pub anchor: Corner,
+    /// Ignorer les zones réservées par les panneaux et docks (Linux). Les
+    /// marges partent alors du bord réel de l'écran : nécessaire pour se
+    /// placer dans une bande occupée par un dock (ex. au-dessus d'un dock
+    /// vertical), la marge doit alors dégager le panneau.
+    pub ignore_exclusive_zones: bool,
+    /// Pastille repliée verticale (point + compteur empilés), pour un bord
+    /// d'écran. Adapter `collapsed_size` (ex. [44, 96]).
+    pub vertical: bool,
     /// Position de la fenêtre (hors Linux), mise à jour par glisser-déposer.
     pub window_position: Option<(i32, i32)>,
 }
@@ -66,6 +97,9 @@ impl Default for Config {
             collapsed_size: (168, 38),
             expanded_size: (380, 560),
             margin: (12, 12, 0, 0),
+            anchor: Corner::TopRight,
+            ignore_exclusive_zones: false,
+            vertical: false,
             window_position: None,
         }
     }

@@ -47,6 +47,15 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = Config::load_or_create();
     let collapsed_size = cfg.collapsed_size;
     let margin = cfg.margin;
+    let anchor = match cfg.anchor {
+        config::Corner::TopRight => Anchor::Top | Anchor::Right,
+        config::Corner::TopLeft => Anchor::Top | Anchor::Left,
+        config::Corner::BottomRight => Anchor::Bottom | Anchor::Right,
+        config::Corner::BottomLeft => Anchor::Bottom | Anchor::Left,
+    };
+    // -1 : ignore les zones reservees (panneaux, docks), marges depuis le bord
+    // reel de l'ecran. 0 : se place dans la zone libre restante.
+    let exclusive_zone = if cfg.ignore_exclusive_zones { -1 } else { 0 };
 
     application(
         move || State {
@@ -63,8 +72,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     .settings(Settings {
         layer_settings: LayerShellSettings {
             size: Some(collapsed_size),
-            exclusive_zone: 0,
-            anchor: Anchor::Top | Anchor::Right,
+            exclusive_zone,
+            anchor,
             margin,
             layer: Layer::Top,
             // OnDemand : prend le clavier seulement au clic (saisie des reglages),
@@ -124,15 +133,15 @@ fn drag_move(_state: &mut State) -> Command<Message> {
 }
 
 /// Depot (Linux) : deplacement total calcule une seule fois au relachement.
-/// Surface ancree en haut a droite : on decale les marges haut et droite.
+/// On decale les marges des deux bords du coin d'accroche : vers la droite,
+/// la marge gauche augmente (accroche gauche) ou la droite diminue (accroche
+/// droite) ; idem en vertical avec haut/bas.
 #[cfg(target_os = "linux")]
 fn drag_drop(state: &mut State, d: Drag) -> Command<Message> {
     let dx = state.cursor.0 - d.grab.0;
     let dy = state.cursor.1 - d.grab.1;
-    let (top, right, bottom, left) = d.origin_margin;
-    let top = (top + dy.round() as i32).max(0);
-    let right = (right - dx.round() as i32).max(0);
-    state.config.margin = config::sane_margin((top, right, bottom, left));
+    let corner = state.config.anchor;
+    state.config.margin = config::sane_margin(dropped_margin(d.origin_margin, corner, dx, dy));
     if let Err(e) = state.config.save() {
         state.error = Some(format!("sauvegarde config : {e}"));
     }
@@ -665,19 +674,41 @@ fn settings_view(state: &State) -> Element<'_, Message> {
 fn collapsed_view(state: &State) -> Element<'_, Message> {
     let count = state.problems.len();
     let dot_color = worst_color(state);
-    let label = if dragging(state) {
-        "⤧ relâcher pour déposer".to_string()
-    } else if state.error.is_some() {
-        "Zabbix · erreur".to_string()
+    let content: Element<'_, Message> = if state.config.vertical {
+        // Pastille etroite pour un bord d'ecran : point, compteur, legende.
+        let (mark, value) = if dragging(state) {
+            ("⤧", String::new())
+        } else if state.error.is_some() {
+            ("●", "!".to_string())
+        } else {
+            ("●", count.to_string())
+        };
+        container(
+            column![
+                text(mark).size(14).color(dot_color),
+                text(value).size(18).color(dot_color),
+                text("zbx").size(9).color(color_muted()),
+            ]
+            .spacing(2)
+            .align_x(iced::Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into()
     } else {
-        format!("● Zabbix · {count}")
+        let label = if dragging(state) {
+            "⤧ relâcher pour déposer".to_string()
+        } else if state.error.is_some() {
+            "Zabbix · erreur".to_string()
+        } else {
+            format!("● Zabbix · {count}")
+        };
+        container(text(label).size(14).color(dot_color))
+            .center_y(Length::Fill)
+            .padding([0, 14])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     };
-
-    let content = container(text(label).size(14).color(dot_color))
-        .center_y(Length::Fill)
-        .padding([0, 14])
-        .width(Length::Fill)
-        .height(Length::Fill);
 
     // Clic court = deplier (au relachement), appui + glisser = deplacer.
     mouse_area(panel(content))
@@ -735,6 +766,30 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     }
 
     panel(scrollable(col))
+}
+
+/// Nouvelle marge apres un deplacement (dx, dy) selon le coin d'accroche.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn dropped_margin(
+    origin: (i32, i32, i32, i32),
+    corner: config::Corner,
+    dx: f32,
+    dy: f32,
+) -> (i32, i32, i32, i32) {
+    let (mut top, mut right, mut bottom, mut left) = origin;
+    let dx = dx.round() as i32;
+    let dy = dy.round() as i32;
+    if corner.is_left() {
+        left = (left + dx).max(0);
+    } else {
+        right = (right - dx).max(0);
+    }
+    if corner.is_bottom() {
+        bottom = (bottom - dy).max(0);
+    } else {
+        top = (top + dy).max(0);
+    }
+    (top, right, bottom, left)
 }
 
 /// Un deplacement est-il en cours (seuil franchi, bouton encore enfonce) ?
@@ -868,4 +923,20 @@ fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
             ..Default::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::Corner;
+
+    #[test]
+    fn drop_follows_anchor_corner() {
+        let m = (40, 10, 20, 30);
+        // Vers la droite (+50) et vers le bas (+70).
+        assert_eq!(dropped_margin(m, Corner::TopRight, 50.0, 70.0), (110, 0, 20, 30));
+        assert_eq!(dropped_margin(m, Corner::TopLeft, 50.0, 70.0), (110, 10, 20, 80));
+        assert_eq!(dropped_margin(m, Corner::BottomLeft, 50.0, 70.0), (40, 10, 0, 80));
+        assert_eq!(dropped_margin(m, Corner::BottomRight, -5.0, -5.0), (40, 15, 25, 30));
+    }
 }
