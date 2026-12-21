@@ -50,10 +50,18 @@ pub struct Config {
     pub zabbix_token: String,
     /// Intervalle de rafraîchissement effectif (secondes).
     pub refresh_secs: u64,
-    /// Sévérité plancher : 4 = Haute, 5 = Désastre uniquement.
-    pub severity_min: u8,
-    /// Groupes d'hôtes interrogés (vide = tous ceux visibles par le token).
-    pub group_ids: Vec<String>,
+    /// Sévérités affichées : 0 = Non classé, 1 = Information, 2 = Avertissement,
+    /// 3 = Moyenne, 4 = Haute, 5 = Désastre.
+    pub severities: Vec<u8>,
+    /// Ancien réglage (plancher de sévérité) : converti en `severities` au
+    /// chargement puis supprimé du fichier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity_min: Option<u8>,
+    /// Groupes d'hôtes interrogés, par nom (joker `*` accepté) ou par
+    /// identifiant numérique. Vide = tous ceux visibles par le token.
+    /// L'ancien nom de clé `group_ids` reste accepté.
+    #[serde(alias = "group_ids")]
+    pub groups: Vec<String>,
     /// Intitulés de problèmes à ignorer. Joker `*` ; sans joker, égalité stricte.
     pub ignore_problems: Vec<String>,
     /// Jouer un son à l'apparition d'un nouveau problème.
@@ -88,8 +96,9 @@ impl Default for Config {
             zabbix_url: String::new(),
             zabbix_token: String::new(),
             refresh_secs: 30,
-            severity_min: 4,
-            group_ids: Vec::new(),
+            severities: vec![4, 5],
+            severity_min: None,
+            groups: Vec::new(),
             ignore_problems: Vec::new(),
             sound_enabled: true,
             sound_file: DEFAULT_SOUND.to_string(),
@@ -154,6 +163,7 @@ impl Config {
                     Config::default()
                 });
                 cfg.margin = sane_margin(cfg.margin);
+                cfg.migrate_legacy();
                 cfg
             }
             Err(_) => {
@@ -181,9 +191,24 @@ impl Config {
         Ok(())
     }
 
-    /// Sévérités à demander à l'API (plancher jusqu'à Désastre).
-    pub fn severities(&self) -> Vec<u8> {
-        (self.severity_min.min(5)..=5).collect()
+    /// Convertit les anciens réglages (`severity_min`) vers les actuels.
+    fn migrate_legacy(&mut self) {
+        if let Some(min) = self.severity_min.take() {
+            self.severities = (min.min(5)..=5).collect();
+        }
+    }
+
+    /// Sévérités à demander à l'API : valides (0 à 5), triées, sans doublon.
+    /// Une liste vide retombe sur Haute + Désastre plutôt que de tout masquer.
+    pub fn effective_severities(&self) -> Vec<u8> {
+        let mut v: Vec<u8> = self.severities.iter().copied().filter(|s| *s <= 5).collect();
+        v.sort_unstable();
+        v.dedup();
+        if v.is_empty() {
+            vec![4, 5]
+        } else {
+            v
+        }
     }
 
     /// URL effective : ZABBIX_URL si définie, sinon le fichier.
@@ -217,5 +242,25 @@ mod tests {
     fn sane_margin_keeps_plausible_and_clamps_negative() {
         assert_eq!(sane_margin((300, 900, 0, 0)), (300, 900, 0, 0));
         assert_eq!(sane_margin((-5, 40, 0, -1)), (0, 40, 0, 0));
+    }
+
+    #[test]
+    fn legacy_keys_are_migrated() {
+        let mut cfg: Config =
+            toml::from_str("severity_min = 3\ngroup_ids = [\"541\", \"981\"]").unwrap();
+        cfg.migrate_legacy();
+        assert_eq!(cfg.severities, vec![3, 4, 5]);
+        assert_eq!(cfg.groups, vec!["541", "981"]);
+        // Le plancher disparait du fichier reecrit.
+        assert!(!toml::to_string(&cfg).unwrap().contains("severity_min"));
+    }
+
+    #[test]
+    fn severities_are_sanitized() {
+        let mut cfg = Config::default();
+        cfg.severities = vec![5, 2, 2, 9];
+        assert_eq!(cfg.effective_severities(), vec![2, 5]);
+        cfg.severities.clear();
+        assert_eq!(cfg.effective_severities(), vec![4, 5]);
     }
 }

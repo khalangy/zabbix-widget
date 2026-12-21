@@ -529,7 +529,8 @@ struct SettingsDraft {
     token: String,
     refresh: String,
     groups: String,
-    include_high: bool,
+    /// Une case par sévérité, indexée de 0 (Non classé) à 5 (Désastre).
+    severities: [bool; 6],
     sound_enabled: bool,
     sound_file: String,
 }
@@ -539,8 +540,14 @@ fn draft_from(cfg: &Config) -> SettingsDraft {
         url: cfg.zabbix_url.clone(),
         token: cfg.zabbix_token.clone(),
         refresh: cfg.refresh_secs.to_string(),
-        groups: cfg.group_ids.join(", "),
-        include_high: cfg.severity_min <= 4,
+        groups: cfg.groups.join(", "),
+        severities: {
+            let mut flags = [false; 6];
+            for s in cfg.effective_severities() {
+                flags[s as usize] = true;
+            }
+            flags
+        },
         sound_enabled: cfg.sound_enabled,
         sound_file: cfg.sound_file.clone(),
     }
@@ -556,13 +563,17 @@ fn apply_draft(cfg: &mut Config, d: &SettingsDraft) {
         }
     }
     // Vide = tous les groupes (choix explicite, donc on l'accepte).
-    cfg.group_ids = d
+    cfg.groups = d
         .groups
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    cfg.severity_min = if d.include_high { 4 } else { 5 };
+    // Aucune case cochee : on garde l'ancien choix plutot que de tout masquer.
+    let chosen: Vec<u8> = (0u8..=5).filter(|s| d.severities[*s as usize]).collect();
+    if !chosen.is_empty() {
+        cfg.severities = chosen;
+    }
     cfg.sound_enabled = d.sound_enabled;
     if !d.sound_file.trim().is_empty() {
         cfg.sound_file = d.sound_file.trim().to_string();
@@ -582,7 +593,7 @@ enum Message {
     DraftRefresh(String),
     DraftGroups(String),
     DraftSoundFile(String),
-    DraftIncludeHigh(bool),
+    DraftSeverity(u8, bool),
     DraftSoundEnabled(bool),
     CopyProblem(String),
     /// Fenetre ouverte (backend non-Linux) : capture son identifiant.
@@ -672,8 +683,8 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
                 state.fetching = true;
                 let url = state.config.effective_url();
                 let token = state.config.effective_token();
-                let groups = state.config.group_ids.clone();
-                let severities = state.config.severities();
+                let groups = state.config.groups.clone();
+                let severities = state.config.effective_severities();
                 let ignore = state.config.ignore_problems.clone();
                 return Command::perform(
                     zabbix::fetch(url, token, groups, severities, ignore),
@@ -774,8 +785,8 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             state.draft.sound_file = v;
             Command::none()
         }
-        Message::DraftIncludeHigh(b) => {
-            state.draft.include_high = b;
+        Message::DraftSeverity(level, on) => {
+            state.draft.severities[level as usize] = on;
             Command::none()
         }
         Message::DraftSoundEnabled(b) => {
@@ -926,18 +937,26 @@ fn settings_view(state: &State) -> Element<'_, Message> {
 
     let groups = row![
         text("Groupes").size(12).color(mocha_text()).width(label_w),
-        text_input("ids séparés par virgules (vide = tous)", &d.groups)
+        text_input("noms (ou ids), virgules, * accepté (vide = tous)", &d.groups)
             .on_input(Message::DraftGroups)
             .size(12),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
-    let severity = checkbox(d.include_high)
-        .label("Inclure sévérité Haute")
-        .on_toggle(Message::DraftIncludeHigh)
-        .size(16)
-        .text_size(12);
+    let sev_box = |level: u8| {
+        checkbox(d.severities[level as usize])
+            .label(severity_name(level))
+            .on_toggle(move |on| Message::DraftSeverity(level, on))
+            .size(16)
+            .text_size(12)
+    };
+    let severity = column![
+        text("Sévérités affichées").size(12).color(mocha_text()),
+        row![sev_box(5), sev_box(4), sev_box(3)].spacing(14),
+        row![sev_box(2), sev_box(1), sev_box(0)].spacing(14),
+    ]
+    .spacing(8);
 
     let sound = checkbox(d.sound_enabled)
         .label("Son sur nouveau problème")
@@ -1161,7 +1180,20 @@ fn severity_label(sev: u8) -> &'static str {
         4 => "HAUTE",
         3 => "MOYENNE",
         2 => "AVERT.",
-        _ => "INFO",
+        1 => "INFO",
+        _ => "NON CLASSÉ",
+    }
+}
+
+/// Nom complet d'une sévérité (cases des réglages).
+fn severity_name(sev: u8) -> &'static str {
+    match sev {
+        5 => "Désastre",
+        4 => "Haute",
+        3 => "Moyenne",
+        2 => "Avertissement",
+        1 => "Information",
+        _ => "Non classé",
     }
 }
 
@@ -1169,7 +1201,10 @@ fn severity_color(sev: u8) -> Color {
     match sev {
         5 => color_disaster(),
         4 => mocha_peach(),
-        _ => mocha_yellow(),
+        3 => mocha_yellow(),
+        2 => Color::from_rgb8(0x94, 0xe2, 0xd5),
+        1 => Color::from_rgb8(0x89, 0xb4, 0xfa),
+        _ => color_muted(),
     }
 }
 

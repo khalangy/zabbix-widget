@@ -74,11 +74,11 @@ struct RawItem {
 /// Point d'entree : renvoie la liste des problemes reels, triee (severite puis anciennete).
 ///
 /// Tous les paramètres viennent de la config (URL/token déjà résolus env > fichier).
-/// `group_ids` vide = tous les groupes visibles par le token.
+/// `groups` : noms (joker `*`) ou ids ; vide = tous les groupes visibles par le token.
 pub async fn fetch(
     base: String,
     token: String,
-    group_ids: Vec<String>,
+    groups: Vec<String>,
     severities: Vec<u8>,
     ignore: Vec<String>,
 ) -> Result<Vec<Problem>, String> {
@@ -96,6 +96,9 @@ pub async fn fetch(
     };
 
     let client = reqwest::Client::new();
+
+    // Noms de groupes -> identifiants (vide = pas de filtre).
+    let group_ids = resolve_groups(&client, &endpoint, &token, &groups).await?;
 
     // --- 1. Problemes actifs, ack/suppressed filtres serveur ---
     let mut prob_params = serde_json::json!({
@@ -182,6 +185,83 @@ pub async fn fetch(
 }
 
 /// L'intitulé correspond-il à l'un des motifs ?
+#[derive(Deserialize)]
+struct RawGroup {
+    groupid: String,
+    name: String,
+}
+
+/// Entrees de la config rangees par nature : identifiant numerique, nom exact,
+/// motif avec joker `*`.
+fn split_group_entries(entries: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (mut ids, mut names, mut patterns) = (Vec::new(), Vec::new(), Vec::new());
+    for e in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
+        if e.chars().all(|c| c.is_ascii_digit()) {
+            ids.push(e.to_string());
+        } else if e.contains('*') {
+            patterns.push(e.to_string());
+        } else {
+            names.push(e.to_string());
+        }
+    }
+    (ids, names, patterns)
+}
+
+/// Resout les groupes de la config en identifiants. Un nom ou un motif sans
+/// aucun groupe correspondant est une erreur : l'ignorer silencieusement
+/// ferait afficher les problemes de tous les groupes.
+async fn resolve_groups(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    entries: &[String],
+) -> Result<Vec<String>, String> {
+    let (mut ids, names, patterns) = split_group_entries(entries);
+
+    if !names.is_empty() {
+        let found: Vec<RawGroup> = call(
+            client,
+            endpoint,
+            token,
+            "hostgroup.get",
+            serde_json::json!({"output": ["groupid", "name"], "filter": {"name": names}}),
+        )
+        .await?;
+        for n in &names {
+            match found.iter().find(|g| &g.name == n) {
+                Some(g) => ids.push(g.groupid.clone()),
+                None => return Err(format!("groupe Zabbix introuvable : {n}")),
+            }
+        }
+    }
+
+    for pat in &patterns {
+        let found: Vec<RawGroup> = call(
+            client,
+            endpoint,
+            token,
+            "hostgroup.get",
+            serde_json::json!({
+                "output": ["groupid", "name"],
+                "search": {"name": pat},
+                "searchWildcardsEnabled": true
+            }),
+        )
+        .await?;
+        // La recherche Zabbix est une recherche de sous-chaine : on garde
+        // seulement les noms qui correspondent entierement au motif.
+        let matched: Vec<&RawGroup> = found.iter().filter(|g| glob_match(pat, &g.name)).collect();
+        if matched.is_empty() {
+            return Err(format!("aucun groupe Zabbix ne correspond à : {pat}"));
+        }
+        ids.extend(matched.into_iter().map(|g| g.groupid.clone()));
+    }
+
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
 fn is_ignored(name: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|p| glob_match(p, name))
 }
@@ -247,6 +327,18 @@ mod tests {
         assert!(glob_match("a*b*c", "a--b--c"));
         assert!(!glob_match("a*b*c", "a--c--b"));
         assert!(glob_match("*JBoss*", "Le service JBoss SUB n'est pas disponible"));
+    }
+
+    #[test]
+    fn group_entries_are_classified() {
+        let e: Vec<String> = ["541", " ENV_PROD ", "ENV_*", "", "Mon groupe"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (ids, names, patterns) = split_group_entries(&e);
+        assert_eq!(ids, vec!["541"]);
+        assert_eq!(names, vec!["ENV_PROD", "Mon groupe"]);
+        assert_eq!(patterns, vec!["ENV_*"]);
     }
 
     #[test]

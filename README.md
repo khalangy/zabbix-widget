@@ -71,8 +71,8 @@ La plupart des réglages sont modifiables depuis la page ⚙ du widget.
 | `zabbix_url` | URL de base Zabbix ou endpoint `api_jsonrpc.php` | vide |
 | `zabbix_token` | token API Zabbix | vide |
 | `refresh_secs` | intervalle de rafraîchissement (s) | `30` |
-| `severity_min` | sévérité plancher : `4` = Haute, `5` = Désastre seul | `4` |
-| `group_ids` | identifiants de groupes d'hôtes (vide = tous) | `[]` |
+| `severities` | sévérités affichées : `0` Non classé, `1` Information, `2` Avertissement, `3` Moyenne, `4` Haute, `5` Désastre | `[4, 5]` |
+| `groups` | groupes d'hôtes **par nom** (joker `*` accepté, ex. `"ENV_*"`) ou par identifiant ; vide = tous | `[]` |
 | `ignore_problems` | intitulés à ignorer, joker `*` | `[]` |
 | `sound_enabled` | son sur nouveau problème | `true` |
 | `sound_file` | fichier son | son système |
@@ -81,6 +81,18 @@ La plupart des réglages sont modifiables depuis la page ⚙ du widget.
 | `anchor` | bord d'accroche (Linux) : `*-left` ou `*-right` ; `top-`/`bottom-` sont équivalents | `top-right` |
 | `ignore_exclusive_zones` | ignorer les zones réservées des panneaux/docks (Linux) : la position verticale part alors du haut réel de l'écran | `false` |
 | `vertical` | pastille repliée verticale, pour un bord d'écran | `false` |
+
+### Groupes et sévérités
+
+```toml
+groups = ["ENV_PROD", "ENV_PMP"]   # noms exacts ; "ENV_*" pour un motif
+severities = [3, 4, 5]             # Moyenne, Haute et Désastre
+```
+
+Un nom ou un motif qui ne correspond à aucun groupe affiche une erreur dans le
+widget au lieu de l'ignorer (sinon les problèmes de tous les groupes
+apparaîtraient). Les anciennes clés `group_ids` et `severity_min` sont encore
+lues puis converties ; la page ⚙ propose une case par sévérité.
 
 ### Exemple : au-dessus d'un dock vertical à gauche
 
