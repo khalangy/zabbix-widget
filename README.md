@@ -76,7 +76,7 @@ La plupart des réglages sont modifiables depuis la page ⚙ du widget.
 | `sound_enabled` | son sur nouveau problème | `true` |
 | `sound_file` | fichier son | son système |
 | `collapsed_size` / `expanded_size` | tailles replié / déplié | `[168, 38]` / `[380, 560]` |
-| `margin` | haut, droite, bas, gauche (Linux) : haut = position verticale de la pastille, droite/gauche = écart au bord, bas inutilisé | `[12, 12, 0, 0]` |
+| `margin` | haut, droite, bas, gauche (Linux) : haut = position verticale de la pastille, gauche ou droite (selon `anchor`) = écart au bord, bas inutilisé | `[12, 12, 0, 0]` |
 | `anchor` | bord d'accroche (Linux) : `*-left` ou `*-right` ; `top-`/`bottom-` sont équivalents | `top-right` |
 | `ignore_exclusive_zones` | ignorer les zones réservées des panneaux/docks (Linux) : la position verticale part alors du haut réel de l'écran | `false` |
 | `vertical` | pastille repliée verticale, pour un bord d'écran | `false` |
@@ -97,10 +97,11 @@ margin = [44, 0, 0, 6]   # haut, droite, bas, gauche
 
 Le glisser-déposer ajuste ensuite la position finement.
 
-Sous Linux, la surface layer-shell est une bande transparente de toute la
-hauteur de l'écran ; seule la zone du panneau capte les clics (région d'entrée),
-le reste de la bande laisse passer les clics vers le dock et les fenêtres. Cela
-donne la hauteur de l'écran (sens du dépli) et un glisser vertical fluide.
+Sous Linux, la surface layer-shell couvre tout l'écran et reste transparente ;
+seule la zone du panneau capte les clics (région d'entrée), ailleurs les clics
+passent au dock et aux fenêtres. La surface ne bouge jamais : pendant un
+glisser-déposer, le panneau est redessiné sous le curseur, et la taille de
+l'écran connue détermine le sens du dépli.
 
 Sous Unix, le fichier est écrit en mode `0600` puisqu'il peut contenir le token.
 

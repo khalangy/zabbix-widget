@@ -38,12 +38,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 // ============================ Backend Linux ============================
 
-// La surface est une BANDE transparente de toute la hauteur de l'ecran, collee
-// au bord gauche ou droit. Le panneau (pastille ou liste) est dessine dedans a
-// la hauteur voulue, et seule sa zone capte les clics (region d'entree) : le
-// reste de la bande laisse passer les clics (dock, fenetres).
-// Avantages : la hauteur de l'ecran est connue (sens de depli exact) et le
-// glisser vertical ne deplace que le dessin, sans course avec le compositeur.
+// La surface couvre TOUT l'ecran et reste transparente. Le panneau (pastille ou
+// liste) y est dessine a sa position, et seule sa zone capte les clics (region
+// d'entree) : ailleurs, les clics passent au dock et aux fenetres.
+// La surface ne bouge jamais : le glisser-deposer ne fait que redessiner le
+// panneau sous le curseur, dans les deux axes, sans course avec le compositeur
+// (deplacer la surface en direct l'avait envoyee hors ecran). La taille de
+// l'ecran est aussi connue, d'ou le sens de depli.
 
 #[cfg(target_os = "linux")]
 fn run_app() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,16 +53,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     use iced_layershell::settings::{LayerShellSettings, Settings};
 
     let cfg = Config::load_or_create();
-    let collapsed_size = cfg.collapsed_size;
-    let margin = surface_margin(&cfg);
-    let side = if cfg.anchor.is_left() {
-        Anchor::Left
-    } else {
-        Anchor::Right
-    };
-    let anchor = Anchor::Top | Anchor::Bottom | side;
-    // -1 : ignore les zones reservees (panneaux, docks), la bande couvre toute
-    // la hauteur de l'ecran. 0 : la bande se limite a la zone libre.
+    let anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+    // -1 : ignore les zones reservees (panneaux, docks), la surface couvre
+    // l'ecran entier. 0 : elle se limite a la zone libre.
     let exclusive_zone = if cfg.ignore_exclusive_zones { -1 } else { 0 };
 
     application(
@@ -78,11 +72,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     .subscription(subscription)
     .settings(Settings {
         layer_settings: LayerShellSettings {
-            // Hauteur 0 + ancrage haut et bas : la bande prend toute la hauteur.
-            size: Some((collapsed_size.0, 0)),
+            // 0 x 0 + ancrage aux quatre bords : la surface prend tout l'ecran.
+            size: Some((0, 0)),
             exclusive_zone,
             anchor,
-            margin,
+            margin: (0, 0, 0, 0),
             layer: Layer::Top,
             // OnDemand : prend le clavier seulement au clic (saisie des reglages),
             // sans voler le focus passivement.
@@ -95,7 +89,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Mappe `Resize` vers l'action layer-shell ; tout le reste part dans `update`.
+/// Mappe la region de clic vers l'action layer-shell ; le reste part dans `update`.
 #[cfg(target_os = "linux")]
 impl TryInto<iced_layershell::actions::LayerShellCustomActionWithId> for Message {
     type Error = Self;
@@ -104,14 +98,6 @@ impl TryInto<iced_layershell::actions::LayerShellCustomActionWithId> for Message
     ) -> Result<iced_layershell::actions::LayerShellCustomActionWithId, Self::Error> {
         use iced_layershell::actions::{LayerShellCustomAction, LayerShellCustomActionWithId};
         match self {
-            Message::Resize(size) => Ok(LayerShellCustomActionWithId::new(
-                None,
-                LayerShellCustomAction::SizeChange(size),
-            )),
-            Message::SetMargin(margin) => Ok(LayerShellCustomActionWithId::new(
-                None,
-                LayerShellCustomAction::MarginChange(margin),
-            )),
             Message::SetInputRegion((x, y, w, h)) => Ok(LayerShellCustomActionWithId::new(
                 None,
                 LayerShellCustomAction::SetInputRegion(
@@ -128,24 +114,9 @@ impl TryInto<iced_layershell::actions::LayerShellCustomActionWithId> for Message
     }
 }
 
-/// Marges transmises au compositeur : seulement le bord lateral, la position
-/// verticale est geree a l'interieur de la bande (`margin.0`).
-#[cfg(target_os = "linux")]
-fn surface_margin(cfg: &Config) -> (i32, i32, i32, i32) {
-    let (_, right, _, left) = cfg.margin;
-    (0, right, 0, left)
-}
-
 #[cfg(target_os = "linux")]
 fn subscription(state: &State) -> Subscription<Message> {
     Subscription::batch(common_subscriptions(state))
-}
-
-/// Redimensionne la bande : seule la largeur change, la hauteur reste celle
-/// de l'ecran (0 = etirement entre les ancrages haut et bas).
-#[cfg(target_os = "linux")]
-fn resize_cmd(_state: &State, size: (u32, u32)) -> Command<Message> {
-    Command::done(Message::Resize((size.0, 0)))
 }
 
 /// Debut de deplacement (Linux) : rien a demander au compositeur.
@@ -154,37 +125,41 @@ fn drag_move(_state: &mut State) -> Command<Message> {
     Command::none()
 }
 
-/// Deplacement vertical en direct (Linux) : la bande ne bouge pas, on deplace
-/// seulement le dessin, les coordonnees du curseur restent donc coherentes.
+/// Deplacement en direct (Linux) : le panneau suit le curseur, borne a l'ecran.
 #[cfg(target_os = "linux")]
-fn drag_live(state: &mut State, d: Drag, dy: f32) {
-    let max = (state.surface_h - state.config.collapsed_size.1 as f32).max(0.0);
-    let top = (d.origin_margin.0 as f32 + dy).clamp(0.0, if state.surface_h > 0.0 { max } else { f32::MAX });
-    state.config.margin.0 = top.round() as i32;
+fn drag_live(state: &mut State, d: Drag, dx: f32, dy: f32) {
+    let mut m = dropped_margin(d.origin_margin, state.config.anchor, dx);
+    m.0 = (d.origin_margin.0 as f32 + dy).round() as i32;
+    let (w, h) = (state.surface_w, state.surface_h);
+    if h > 0.0 {
+        m.0 = m.0.clamp(0, (h - state.config.collapsed_size.1 as f32).max(0.0) as i32);
+    }
+    if w > 0.0 {
+        let max_side = (w - panel_width(state) as f32).max(0.0) as i32;
+        m.1 = m.1.clamp(0, max_side);
+        m.3 = m.3.clamp(0, max_side);
+    }
+    state.config.margin = m;
 }
 
-/// Depot (Linux) : la position verticale est deja appliquee en direct ; le
-/// deplacement horizontal (marge laterale) est applique une seule fois ici.
+/// Depot (Linux) : la position est deja appliquee, il reste a l'enregistrer.
 #[cfg(target_os = "linux")]
-fn drag_drop(state: &mut State, d: Drag) -> Command<Message> {
-    let dx = state.cursor.0 - d.grab.0;
-    let top = state.config.margin.0;
-    let mut m = dropped_margin(d.origin_margin, state.config.anchor, dx);
-    m.0 = top;
-    state.config.margin = config::sane_margin(m);
+fn drag_drop(state: &mut State, _d: Drag) -> Command<Message> {
+    state.config.margin = config::sane_margin(state.config.margin);
     if let Err(e) = state.config.save() {
         state.error = Some(format!("sauvegarde config : {e}"));
     }
-    Command::done(Message::SetMargin(surface_margin(&state.config)))
+    Command::none()
 }
 
-/// Region de clic = rectangle du panneau dans la bande, envoyee seulement si
-/// elle a change (chaque envoi provoque un commit de la surface).
+/// Region de clic = rectangle du panneau, envoyee seulement si elle a change
+/// (chaque envoi provoque un commit de la surface).
 #[cfg(target_os = "linux")]
 fn sync_input_region(state: &mut State) -> Command<Message> {
     let (top, h) = panel_rect(state);
+    let x = panel_x(state);
     let w = panel_width(state);
-    let rect = (0, top.round() as i32, w as i32, h.round() as i32);
+    let rect = (x.round() as i32, top.round() as i32, w as i32, h.round() as i32);
     if state.last_region == Some(rect) {
         return Command::none();
     }
@@ -194,28 +169,33 @@ fn sync_input_region(state: &mut State) -> Command<Message> {
 
 /// Deplie (Linux) : choisit le sens selon la moitie d'ecran de la pastille.
 #[cfg(target_os = "linux")]
-fn expand_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
+fn expand_cmd(state: &mut State, _size: (u32, u32)) -> Command<Message> {
     let hc = state.config.collapsed_size.1 as f32;
     let center = state.config.margin.0 as f32 + hc / 2.0;
     state.expand_up = state.surface_h > 0.0 && center > state.surface_h / 2.0;
-    resize_cmd(state, size)
+    Command::none()
 }
 
 #[cfg(target_os = "linux")]
-fn collapse_cmd(state: &mut State, size: (u32, u32)) -> Command<Message> {
+fn collapse_cmd(state: &mut State, _size: (u32, u32)) -> Command<Message> {
     state.expand_up = false;
-    resize_cmd(state, size)
+    Command::none()
 }
 
-/// Place le panneau a sa hauteur dans la bande transparente.
+/// Place le panneau a sa position dans la surface plein ecran.
 #[cfg(target_os = "linux")]
 fn place<'a>(state: &State, content: Element<'a, Message>) -> Element<'a, Message> {
     let (top, h) = panel_rect(state);
+    let x = panel_x(state);
+    let w = panel_width(state) as f32;
     column![
         Space::new().height(Length::Fixed(top)),
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fixed(h)),
+        row![
+            Space::new().width(Length::Fixed(x)),
+            container(content)
+                .width(Length::Fixed(w))
+                .height(Length::Fixed(h)),
+        ],
     ]
     .into()
 }
@@ -358,7 +338,10 @@ struct State {
     unseen: HashSet<String>,
     /// Phase du clignotement.
     blink_on: bool,
-    /// Hauteur de la bande layer-shell (Linux), connue apres le 1er configure.
+    /// Taille de la surface layer-shell plein ecran (Linux), connue apres le
+    /// premier configure.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    surface_w: f32,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     surface_h: f32,
     /// Derniere region de clic envoyee au compositeur (Linux).
@@ -397,7 +380,28 @@ fn panel_width(state: &State) -> u32 {
     }
 }
 
-/// Position verticale (haut, hauteur) du panneau dans la bande (Linux).
+/// Abscisse du panneau (Linux) : ecart au bord gauche, ou au bord droit selon
+/// l'accroche (le panneau deplie s'etend alors vers la gauche). Borne a l'ecran.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn panel_x(state: &State) -> f32 {
+    let w = panel_width(state) as f32;
+    let sw = state.surface_w;
+    let (_, right, _, left) = state.config.margin;
+    let x = if state.config.anchor.is_left() {
+        left as f32
+    } else if sw > 0.0 {
+        sw - right as f32 - w
+    } else {
+        0.0
+    };
+    if sw > 0.0 {
+        x.clamp(0.0, (sw - w).max(0.0))
+    } else {
+        x.max(0.0)
+    }
+}
+
+/// Position verticale (haut, hauteur) du panneau dans la surface (Linux).
 /// `margin.0` est le haut de la pastille ; deplie vers le haut, le bas du
 /// panneau s'aligne sur le bas de la pastille. Toujours borne a l'ecran.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -453,7 +457,7 @@ fn pointer_events(
         iced::Event::Window(iced::window::Event::Moved(p)) => Some(Message::WindowMoved((p.x, p.y))),
         #[cfg(target_os = "linux")]
         iced::Event::Window(iced::window::Event::Resized(size)) => {
-            Some(Message::SurfaceResized(size.height))
+            Some(Message::SurfaceResized((size.width, size.height)))
         }
         _ => None,
     }
@@ -522,9 +526,6 @@ enum Message {
     DraftIncludeHigh(bool),
     DraftSoundEnabled(bool),
     CopyProblem(String),
-    /// Intention de redimensionnement (consommee par le backend Linux).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    Resize((u32, u32)),
     /// Fenetre ouverte (backend non-Linux) : capture son identifiant.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     WindowOpened(iced::window::Id),
@@ -532,18 +533,15 @@ enum Message {
     DragPress(bool),
     CursorMoved((f32, f32)),
     DragRelease,
-    /// Nouvelle marge de la surface (consommee par le backend Linux).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    SetMargin((i32, i32, i32, i32)),
     /// Fenetre deplacee (backend non-Linux).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     WindowMoved((f32, f32)),
-    /// Region de clic (x, y, w, h) de la bande (consommee par le backend Linux).
+    /// Region de clic (x, y, w, h) du panneau (consommee par le backend Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SetInputRegion((i32, i32, i32, i32)),
-    /// Nouvelle hauteur de la bande (Linux).
+    /// Nouvelle taille de la surface plein ecran (Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    SurfaceResized(f32),
+    SurfaceResized((f32, f32)),
     /// Taille de l'ecran de la fenetre (hors Linux).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     MonitorSize(Option<iced::Size>),
@@ -735,7 +733,8 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             state.monitor = size.map(|s| (s.width, s.height));
             Command::none()
         }
-        Message::SurfaceResized(h) => {
+        Message::SurfaceResized((w, h)) => {
+            state.surface_w = w;
             state.surface_h = h;
             Command::none()
         }
@@ -763,7 +762,7 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
                 #[cfg(target_os = "linux")]
                 {
                     let d = *drag;
-                    drag_live(state, d, dy);
+                    drag_live(state, d, dx, dy);
                 }
                 return Command::none();
             }
@@ -790,7 +789,7 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             Command::none()
         }
         // Consommes par le backend Linux ; inertes ailleurs.
-        Message::Resize(_) | Message::SetMargin(_) | Message::SetInputRegion(_) => Command::none(),
+        Message::SetInputRegion(_) => Command::none(),
     }
 }
 
@@ -1203,6 +1202,24 @@ mod tests {
         s.collapsed = collapsed;
         s.expand_up = up;
         s
+    }
+
+    #[test]
+    fn panel_x_follows_side_and_clamps() {
+        let mut s = state_with(1152.0, 0, true, false);
+        s.surface_w = 2752.0;
+        s.config.anchor = Corner::TopLeft;
+        s.config.margin = (0, 0, 0, 6);
+        assert_eq!(panel_x(&s), 6.0);
+        s.config.anchor = Corner::TopRight;
+        s.config.margin = (0, 10, 0, 0);
+        assert_eq!(panel_x(&s), 2752.0 - 10.0 - 44.0);
+        // Deplie a droite : s'etend vers la gauche, bord droit fixe.
+        s.collapsed = false;
+        assert_eq!(panel_x(&s), 2752.0 - 10.0 - 380.0);
+        // Marge aberrante : borne a l'ecran.
+        s.config.margin = (0, 5000, 0, 0);
+        assert_eq!(panel_x(&s), 0.0);
     }
 
     #[test]
