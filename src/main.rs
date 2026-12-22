@@ -12,6 +12,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
+#[cfg(any(not(target_os = "linux"), test))]
+mod icon_render;
 mod zabbix;
 
 use std::collections::HashSet;
@@ -264,10 +266,26 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             transparent: true,
             resizable: false,
             level: window::Level::AlwaysOnTop,
+        icon: window_icon(),
             ..Default::default()
         })
         .run()?;
     Ok(())
+}
+
+/// Icône de la fenêtre (barre des tâches, Alt+Tab).
+#[cfg(not(target_os = "linux"))]
+fn window_icon() -> Option<iced::window::Icon> {
+    iced::window::icon::from_rgba(icon_render::render(64), 64, 64).ok()
+}
+
+/// Réduit la fenêtre dans la barre des tâches (un clic sur son icône la rouvre).
+#[cfg(not(target_os = "linux"))]
+fn minimize_cmd(state: &State) -> Command<Message> {
+    match state.window_id {
+        Some(id) => iced::window::minimize(id, true),
+        None => Command::none(),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -644,6 +662,9 @@ enum Message {
     Blink,
     /// Ferme l'application.
     Quit,
+    /// Réduit dans la barre des tâches (hors Linux, qui n'en a pas ici).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Minimize,
     /// Mode clair/sombre annonce par le systeme.
     SystemTheme(iced::theme::Mode),
 }
@@ -854,6 +875,10 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             Command::none()
         }
         Message::Quit => iced::exit(),
+        #[cfg(not(target_os = "linux"))]
+        Message::Minimize => minimize_cmd(state),
+        #[cfg(target_os = "linux")]
+        Message::Minimize => Command::none(),
         Message::SystemTheme(mode) => {
             eprintln!("theme systeme : {mode:?}");
             state.system_mode = mode;
@@ -906,6 +931,11 @@ fn handle(state: &mut State, message: Message) -> Command<Message> {
             _ => Command::none(),
         },
         Message::WindowMoved((x, y)) => {
+            // Windows annonce (-32000, -32000) quand la fenetre est reduite : ce
+            // n'est pas une position choisie, l'enregistrer la perdrait hors ecran.
+            if x < -10_000.0 || y < -10_000.0 {
+                return Command::none();
+            }
             // La position retenue est celle de la pastille : deplie vers le
             // haut ou a gauche, la fenetre est decalee de `shift`.
             let (sx, sy) = if state.collapsed {
@@ -1166,7 +1196,18 @@ fn expanded_view(state: &State) -> Element<'_, Message> {
     .on_press(Message::DragPress(false))
     .interaction(iced::mouse::Interaction::Grab);
 
-    let header = row![drag_zone, copied_tag, settings_btn, collapse_btn, quit_btn]
+    #[cfg_attr(target_os = "linux", allow(unused_mut))]
+    let mut header = row![drag_zone, copied_tag, settings_btn, collapse_btn];
+    // Pas de barre des taches sous le layer-shell Linux : bouton inutile.
+    #[cfg(not(target_os = "linux"))]
+    {
+        header = header.push(
+            mouse_area(text("–").size(16).color(color_muted()))
+                .on_press(Message::Minimize)
+                .interaction(iced::mouse::Interaction::Pointer),
+        );
+    }
+    let header = header.push(quit_btn)
         .spacing(10)
         .align_y(iced::Alignment::Center);
 

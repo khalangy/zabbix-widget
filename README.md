@@ -52,6 +52,9 @@ sudo apt install ./zabbix-widget_*_amd64.deb
 ### Windows
 
 Décompresser `zabbix-widget-windows-x86_64.zip` et lancer `zabbix-widget.exe`.
+L'exécutable embarque son icône (explorateur, barre des tâches). Le bouton **–**
+de l'en-tête réduit le widget dans la barre des tâches (un clic sur son icône le
+rouvre) et **✕** ferme l'application.
 Le binaire n'est pas signé : SmartScreen affichera un avertissement au premier
 lancement. Démarrage automatique : placer un raccourci dans `shell:startup`
 (Win+R, `shell:startup`).

@@ -177,6 +177,10 @@ impl Config {
                 });
                 cfg.margin = sane_margin(cfg.margin);
                 cfg.migrate_legacy();
+                // Position corrompue (fenetre reduite sous Windows) : on l'oublie.
+                if cfg.window_position.is_some_and(|(x, y)| x < -10_000 || y < -10_000) {
+                    cfg.window_position = None;
+                }
                 cfg
             }
             Err(_) => {
